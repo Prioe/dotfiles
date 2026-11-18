@@ -154,7 +154,9 @@ export default class AutoplaceExtension extends Extension {
 
   _onFirstFrame(win) {
     // Skip dialogs and splash screens (e.g. the Discord updater) without consuming the rule.
-    if (win.get_window_type() !== Meta.WindowType.NORMAL || win.get_transient_for() || !win.allows_resize()) return;
+    // allows_resize() is also false for maximized windows, which _place undoes.
+    const fixedSize = !win.allows_resize() && !win.is_maximized() && !win.is_fullscreen();
+    if (win.get_window_type() !== Meta.WindowType.NORMAL || win.get_transient_for() || fixedSize) return;
 
     const ids = windowIds(win);
     const rule = this._rules.find((r) => !placed.has(r.id) && ids.some((id) => r.ids.has(id)));
