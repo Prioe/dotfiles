@@ -1,3 +1,4 @@
+# Not named discord.desktop: Discord rewrites that file on every start.
 [Desktop Entry]
 Type=Application
 Name=Discord
