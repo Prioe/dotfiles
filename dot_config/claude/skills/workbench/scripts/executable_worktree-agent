@@ -154,7 +154,8 @@ def plan_task(ref: str, repo: Path, base: str | None, brief: str = "", report_to
         plan["report_to"] = report_to
         plan["prompt"] += (
             f' When you are done, blocked, or need a decision, send a short report with SendMessage to the session'
-            f' "{report_to}", which started you.'
+            f' "{report_to}", which started you. This is session coordination: keep it, the session name and the'
+            f' worktree path out of anything you write to files (code, docs, issues, plans).'
         )
     return plan
 
