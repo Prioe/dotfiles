@@ -1,6 +1,7 @@
 This file globally provides guidance to agentic code tools when working with code on this system.
 
 @CLAUDE.work.md
+@approval-prompts.md
 
 ## Tool usage
 

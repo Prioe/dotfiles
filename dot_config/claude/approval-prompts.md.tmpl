@@ -1,0 +1,14 @@
+{{- $settings := includeTemplate "claude-settings.json" . | fromJson -}}
+{{- $workFile := joinPath .chezmoi.homeDir ".config/claude/settings.work.json" -}}
+{{- if stat $workFile }}{{ $settings = mergeOverwrite $settings (include $workFile | fromJson) }}{{ end -}}
+## Approval prompts
+
+- These commands and tools prompt the user for approval:
+  {{- range $i, $rule := $settings.permissions.ask }}
+  {{- if hasPrefix "Bash(" $rule }}{{ $rule = $rule | trimPrefix "Bash(" | trimSuffix ")" | trimSuffix ":*" }}{{ end }}
+  {{- if $i }},{{ end }} `{{ $rule }}`
+  {{- end }}.
+- When several actions of the same kind are due together (several label moves, several notes), combine them into
+  one approval. Don't hold back or bundle unrelated actions to save prompts.
+- Never avoid a prompt. If an action would prompt, take the prompt. Don't change the spelling or flags, wrap the
+  command in a script, `bash -c` or `git -C`, or use another tool to do the same thing.
