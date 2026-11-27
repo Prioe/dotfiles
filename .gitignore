@@ -2,3 +2,5 @@ dive.json
 .claude/worktrees/
 .mise/mise.lock
 .mise/locks/
+CLAUDE.local.md
+/chezmoi-work
