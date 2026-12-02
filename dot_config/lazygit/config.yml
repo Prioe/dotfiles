@@ -5,9 +5,11 @@ os:
 git:
   diff:
     ignoreWhitespaceInDiffView: true
-  pagers:
+  diffRenderers:
     - colorArg: always
-      pager: delta --dark --paging=never
+      command: delta --dark --paging=never
+    - type: extDiff
+      command: difft --color=always --context={{diffContext}}
 customCommands:
   # - key: <c-a>
   #   description: Pick AI commit
