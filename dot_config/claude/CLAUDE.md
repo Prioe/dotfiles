@@ -6,6 +6,7 @@ This file globally provides guidance to agentic code tools when working with cod
 ## Tool usage
 
 - Load the `writing-comments` skill before writing or editing any file.
+- Load the `avoiding-ui-slop` skill before building, styling or reviewing any user-facing UI or its copy.
 - Dotfiles are managed by chezmoi. Make dotfile changes in the source repo `~/.local/share/chezmoi` (and the work layer
   it links as `chezmoi-work/`, where present), never directly in `~/`, then apply them.
 - Make file changes with the Edit/Write tools, never via sed/python/perl one-liner rewrites; scripted rewrites hide the
