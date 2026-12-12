@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: dotfiles-sync check
+       dotfiles-sync sync [--no-pull] [--overwrite-drift] [--with-secrets]
+       dotfiles-sync verify
+exit codes: 0 done, 1 failed, 2 needs a person (see the report)
+EOF
+}
+
+here=$(dirname "$(readlink -f "$0")")
+state=${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+mkdir -p "$state"
+out=$state/dotfiles-sync.last.out
+: >"$out"
+run_id=$(date +%Y%m%dT%H%M%S)
+started=$(date +%Y-%m-%dT%H:%M:%S)
+needs_human=0 failed=0
+
+say() { printf '%s\n' "$*"; }
+indent() { sed 's/^/    /'; }
+section() { printf '\n== %s\n' "$*"; }
+log() { command -v dotlog >/dev/null && dotlog dotfiles-sync "$1" "$2" run="$run_id" "${@:3}"; }
+human() {
+  needs_human=1
+  say "NEEDS YOU: $*"
+  log warn "needs a person" detail="$*"
+}
+fail() {
+  failed=1
+  say "FAILED: $*"
+  log error "failed" detail="$*"
+}
+
+layers=(base)
+[ -d "$HOME/.local/share/chezmoi-work" ] && layers+=(work)
+
+# Every chezmoi call goes through here: no tty, so chezmoi never waits on a prompt.
+cz() {
+  local layer=$1 limit=$2
+  shift 2
+  if [ "$layer" = work ]; then
+    timeout "$limit" chezmoi --no-tty --config "$config/chezmoi-work/chezmoi.toml" \
+      --persistent-state "$config/chezmoi-work/chezmoi.boltdb" \
+      --source "$HOME/.local/share/chezmoi-work" "$@"
+  else
+    timeout "$limit" chezmoi --no-tty "$@"
+  fi
+}
+source_dir() {
+  if [ "$1" = work ]; then say "$HOME/.local/share/chezmoi-work"; else chezmoi source-path; fi
+}
+
+secrets=(--skip-secrets)
+pull=1 overwrite=0
+declare -A changed_src applied
+
+# --- git ---------------------------------------------------------------------
+
+git_step() {
+  local layer=$1 do_pull=$2 dir upstream behind ahead dirty incoming before
+  dir=$(source_dir "$layer")
+  section "$layer: git ($dir)"
+  g() { git -C "$dir" "$@"; }
+
+  local fetch_err
+  if ! fetch_err=$(g fetch --quiet 2>&1); then
+    say "$fetch_err" >>"$out"
+    if [ "$do_pull" = 0 ]; then
+      say "could not fetch ($(say "$fetch_err" | head -n 1)); comparing with the last fetched state"
+    else
+      if say "$fetch_err" | grep -q 'Permission denied (publickey)'; then
+        human "$layer: git fetch was refused (no SSH key offered). Unlock 1Password, whose SSH agent holds the key, then rerun"
+      else
+        fail "$layer: git fetch failed: $(say "$fetch_err" | head -n 1)"
+      fi
+      return 1
+    fi
+  fi
+  if ! upstream=$(g rev-parse --abbrev-ref '@{u}' 2>/dev/null); then
+    human "$layer: branch $(g branch --show-current) has no upstream"
+    return 1
+  fi
+  read -r behind ahead < <(g rev-list --left-right --count "$upstream...HEAD")
+  dirty=$(g status --porcelain --untracked-files=all)
+  say "branch $(g branch --show-current): $behind incoming from $upstream, $ahead local commits not pushed"
+  [ "$ahead" -gt 0 ] && g log --oneline "$upstream..HEAD" | indent
+  if [ -n "$dirty" ]; then
+    say "uncommitted changes:"
+    say "$dirty" | indent
+  fi
+
+  incoming=""
+  if [ "$behind" -gt 0 ]; then
+    say "incoming commits:"
+    g log --oneline "HEAD..$upstream" | indent
+    incoming=$(g diff --name-only "HEAD...$upstream")
+    g diff --stat "HEAD...$upstream" | tail -n 1 | indent
+    local overlap
+    overlap=$(comm -12 <(say "$incoming" | sort -u) \
+      <(printf '%s\n%s\n' "$(say "$dirty" | cut -c4-)" "$(g diff --name-only "$upstream...HEAD")" | sort -u))
+    [ -n "$overlap" ] && say "incoming commits also touch files you changed locally:" && say "$overlap" | indent
+  fi
+
+  local touched
+  touched=$(printf '%s\n%s\n' "$incoming" "$(say "$dirty" | cut -c4-)" | sed '/^$/d' | sort -u)
+  changed_src[$layer]=$touched
+  if say "$touched" | grep -qx '.chezmoi.toml.tmpl'; then
+    human "$layer: .chezmoi.toml.tmpl changed. Run 'chezmoi init' yourself in a terminal; without one it resets prompted values to defaults"
+  fi
+  local f secret=""
+  for f in $touched; do
+    reads_secrets "$dir/$f" && secret+="$f "
+  done
+  [ -n "$secret" ] && [ "${#secrets[@]}" -gt 0 ] &&
+    say "secret-backed sources changed (skipped unless --with-secrets): $secret"
+
+  if [ -n "$dirty" ] && command -v mise >/dev/null; then
+    local files
+    files=$(say "$dirty" | cut -c4- | while read -r f; do [ -f "$dir/$f" ] && say "$f"; done)
+    if [ -n "$files" ] && ! (cd "$dir" && say "$files" | xargs -d '\n' mise exec -- prettier --check --ignore-unknown) >>"$out" 2>&1; then
+      fail "$layer: prettier reports formatting issues in uncommitted files (see $out)"
+    fi
+  fi
+
+  [ "$do_pull" = 1 ] && [ "$behind" -gt 0 ] || return 0
+  before=$(g rev-parse HEAD)
+  if [ "$ahead" -eq 0 ] && [ -z "$dirty" ]; then
+    g merge --ff-only --quiet "$upstream" >>"$out" 2>&1 || {
+      fail "$layer: fast-forward failed (see $out)"
+      return 1
+    }
+  elif ! g rebase --autostash "$upstream" >>"$out" 2>&1; then
+    local conflicts
+    conflicts=$(g diff --name-only --diff-filter=U | tr '\n' ' ')
+    g rebase --abort >>"$out" 2>&1
+    human "$layer: rebasing onto $upstream conflicts in: ${conflicts:-see $out}; aborted, the checkout is as it was"
+    return 1
+  fi
+  say "pulled $before..$(g rev-parse --short HEAD)"
+  log info "pulled" layer="$layer" from="$before" to="$(g rev-parse HEAD)"
+}
+
+# --- plan and apply ------------------------------------------------------------
+
+expected_drift() { grep -v '^#' "$here/expected-drift" 2>/dev/null | grep -qx "$1"; }
+reads_secrets() { [[ $1 == *.tmpl ]] && grep -q '{{.*onepasswordRead' "$1" 2>/dev/null; }
+
+# Prints "phase sudo name" for each pending script: phase is before or after.
+pending_scripts() {
+  local layer=$1 line path src phase sudo
+  cz "$layer" 120 status "${secrets[@]}" 2>>"$out" | while IFS= read -r line; do
+    path=${line:3}
+    [[ $path == .chezmoiscripts/* ]] || continue
+    src=$(cz "$layer" 30 source-path "$HOME/$path" 2>>"$out")
+    phase=after
+    [[ ${src##*/} == *_before_* ]] && phase=before
+    sudo=no
+    cz "$layer" 60 cat "${secrets[@]}" "$HOME/$path" 2>>"$out" |
+      grep -Eq '(^|[^[:alnum:]_-])(sudo|paru|pacman|dnf|pkexec)([^[:alnum:]_-]|$)' && sudo=yes
+    say "$phase $sudo $path"
+  done
+}
+
+run_scripts() {
+  local layer=$1 want=$2 phase sudo path targets=() held=()
+  while read -r phase sudo path; do
+    [ "$phase" = "$want" ] || continue
+    if [ "$sudo" = yes ]; then held+=("$HOME/$path"); else targets+=("$HOME/$path"); fi
+  done < <(pending_scripts "$layer")
+  if [ "${#held[@]}" -gt 0 ]; then
+    human "$layer: these scripts need sudo, run them yourself: chezmoi apply ${held[*]/#$HOME/\~}"
+  fi
+  [ "${#targets[@]}" -gt 0 ] || return 0
+  if [ "$apply" = 0 ]; then
+    say "would run $want scripts: ${targets[*]##*/}"
+    return 0
+  fi
+  say "running $want scripts: ${targets[*]##*/}"
+  if ! cz "$layer" 1800 apply "${secrets[@]}" "${targets[@]}" >>"$out" 2>&1; then
+    fail "$layer: a $want script failed (see $out)"
+    return 1
+  fi
+  log info "ran scripts" layer="$layer" phase="$want" scripts="${targets[*]##*/}"
+}
+
+plan_and_apply() {
+  local layer=$1 status line x y path src dir include=() held=0 force=0 backup=""
+  dir=$(source_dir "$layer")
+  section "$layer: apply plan"
+  if ! status=$(cz "$layer" 120 status "${secrets[@]}" 2>>"$out"); then
+    fail "$layer: chezmoi status failed, likely a template error (see $out)"
+    return 1
+  fi
+  [ -n "$status" ] || say "nothing pending"
+
+  run_scripts "$layer" before || return 1
+
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    x=${line:0:1} y=${line:1:1} path=${line:3}
+    [[ $path == .chezmoiscripts/* ]] && continue
+    if [ "$x" = " " ]; then
+      say "update: $path"
+      include+=("$HOME/$path")
+      continue
+    fi
+    src=$(cz "$layer" 30 source-path "$HOME/$path" 2>>"$out")
+    src=${src#"$dir"/}
+    if expected_drift "$path" && ! say "${changed_src[$layer]:-}" | grep -qx "$src"; then
+      say "keep (expected drift): $path"
+      held=1
+    elif [ "$overwrite" = 1 ]; then
+      backup=${backup:-$state/sync-backups/$run_id}
+      [ "$apply" = 1 ] && mkdir -p "$backup/$(dirname "$path")" && cp -a "$HOME/$path" "$backup/$path"
+      say "overwrite (edited outside chezmoi, backup in $backup): $path"
+      include+=("$HOME/$path")
+      force=1
+    else
+      say "hold (edited outside chezmoi): $path"
+      if reads_secrets "$dir/$src"; then
+        say "    (secret-backed, diff not shown)"
+      else
+        diff -u --label "repo $path" --label "live $path" \
+          <(cz "$layer" 60 cat "${secrets[@]}" "$HOME/$path" 2>>"$out") "$HOME/$path" | head -n 40 | indent
+      fi
+      human "$layer: $path was edited outside chezmoi; port the change into the repo or rerun with --overwrite-drift"
+      held=1
+    fi
+  done <<<"$status"
+
+  [ "$apply" = 1 ] || {
+    run_scripts "$layer" after
+    return 0
+  }
+  local args=(apply "${secrets[@]}" --exclude=scripts)
+  [ "$force" = 1 ] && args+=(--force)
+  if [ "$held" = 1 ]; then
+    # Naming targets skips the held ones; externals are named too so they still refresh.
+    local externals=()
+    mapfile -t externals < <(cz "$layer" 60 managed --include=externals "${secrets[@]}" 2>>"$out" | sed "s|^|$HOME/|")
+    args+=("${include[@]}" "${externals[@]}")
+  fi
+  if ! cz "$layer" 1800 "${args[@]}" >>"$out" 2>&1; then
+    fail "$layer: chezmoi apply failed (see $out)"
+    return 1
+  fi
+  log info "applied files" layer="$layer" count="${#include[@]}" force="$force"
+  applied[$layer]=$(printf '%s\n' "${include[@]}")
+  grep -q 'config file template has changed' "$out" &&
+    human "$layer: chezmoi says the config template changed; run 'chezmoi init' yourself in a terminal"
+
+  run_scripts "$layer" after
+}
+
+# --- verify ------------------------------------------------------------------
+
+check_file() {
+  local f=$1 err
+  case $f in
+  *.jsonc) return 0 ;;
+  *.json) err=$(jq empty "$f" 2>&1) ;;
+  *.toml) err=$(yq -p toml -o json '.' "$f" 2>&1 >/dev/null) ;;
+  *.yml | *.yaml) err=$(yq -p yaml -o json '.' "$f" 2>&1 >/dev/null) ;;
+  *.zsh | */.zshrc | */.zshenv | */.zprofile | */zsh/*) err=$(zsh -n "$f" 2>&1) ;;
+  *)
+    case $(head -c 64 "$f" 2>/dev/null | head -n 1) in
+    '#!'*bash* | '#!'*/sh*) err=$(bash -n "$f" 2>&1) ;;
+    '#!'*zsh*) err=$(zsh -n "$f" 2>&1) ;;
+    *) return 0 ;;
+    esac
+    ;;
+  esac
+  [ $? = 0 ] || fail "does not parse: ${f/#$HOME/\~}: $(say "$err" | head -n 3)"
+}
+
+verify() {
+  local layer line path remaining f nvim_changed=0
+  section "verify"
+  for layer in "${layers[@]}"; do
+    remaining=""
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      path=${line:3}
+      expected_drift "$path" && continue
+      remaining+="$line"$'\n'
+    done < <(cz "$layer" 120 status "${secrets[@]}" 2>>"$out")
+    if [ -n "$remaining" ]; then
+      say "$layer: still pending:"
+      say "${remaining%$'\n'}" | indent
+      [ "$needs_human" = 1 ] || fail "$layer: targets still differ after apply"
+    fi
+    while IFS= read -r f; do
+      [ -n "$f" ] && [ -f "$f" ] || continue
+      check_file "$f"
+      [[ $f == "$config"/nvim/* ]] && nvim_changed=1
+    done <<<"${applied[$layer]:-}"
+  done
+
+  local err
+  err=$(timeout 30 zsh -ic exit 2>&1 >/dev/null)
+  [ -z "$err" ] || fail "zsh -ic exit printed errors: $(say "$err" | head -n 3)"
+  if [ "$nvim_changed" = 1 ] && command -v nvim >/dev/null; then
+    err=$(timeout 120 nvim --headless +qa 2>&1)
+    [ -z "$err" ] || fail "nvim --headless printed errors: $(say "$err" | head -n 3)"
+  fi
+  local now_failed
+  now_failed=$(systemctl --user --failed --plain --no-legend 2>/dev/null | awk '{print $1}' | sort)
+  f=$(comm -13 <(say "${failed_before:-}") <(say "$now_failed") | sed '/^$/d')
+  [ -z "$f" ] || fail "user units failed since the sync started: $(say "$f" | tr '\n' ' ')"
+  if command -v jq >/dev/null; then
+    f=$(cat "$state"/*.log 2>/dev/null | jq -r --arg t "$started" \
+      'select(.level == "ERROR" and .time >= $t and .tool != "dotfiles-sync") | "\(.tool): \(.msg)"' 2>/dev/null)
+    [ -z "$f" ] || fail "other tools logged errors during the sync: $(say "$f" | head -n 3 | tr '\n' ';')"
+  fi
+}
+
+# --- main --------------------------------------------------------------------
+
+cmd=${1:-}
+shift || true
+while [ $# -gt 0 ]; do
+  case $1 in
+  --no-pull) pull=0 ;;
+  --overwrite-drift) overwrite=1 ;;
+  --with-secrets) secrets=() ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+  esac
+  shift
+done
+
+failed_before=$(systemctl --user --failed --plain --no-legend 2>/dev/null | awk '{print $1}' | sort)
+log info "started" command="$cmd" pull="$pull" overwrite="$overwrite" secrets="${#secrets[@]}"
+case $cmd in
+check)
+  apply=0
+  for layer in "${layers[@]}"; do git_step "$layer" 0 && plan_and_apply "$layer"; done
+  ;;
+sync)
+  apply=1
+  for layer in "${layers[@]}"; do git_step "$layer" "$pull" && plan_and_apply "$layer"; done
+  verify
+  ;;
+verify)
+  verify
+  ;;
+*)
+  usage >&2
+  exit 1
+  ;;
+esac
+
+section "result"
+say "full output: $out"
+if [ "$failed" = 1 ]; then
+  say "FAILED"
+  log error "finished" result=failed
+  exit 1
+elif [ "$needs_human" = 1 ]; then
+  say "NEEDS YOU (see above)"
+  log warn "finished" result=needs_person
+  exit 2
+fi
+say "OK"
+log info "finished" result=ok

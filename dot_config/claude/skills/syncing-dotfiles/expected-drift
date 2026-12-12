@@ -1,0 +1,3 @@
+# Targets (relative to ~) that tools rewrite after every apply. dotfiles-sync leaves the live copy
+# alone unless the sync itself changed the source; see SKILL.md.
+.config/nvim/lazy-lock.json
