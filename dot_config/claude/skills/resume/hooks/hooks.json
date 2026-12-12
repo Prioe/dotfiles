@@ -1,0 +1,21 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [{ "type": "command", "command": "exec sh \"${CLAUDE_PLUGIN_ROOT}/resume.sh\"", "timeout": 5 }]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "exec sh \"${CLAUDE_PLUGIN_ROOT}/resume.sh\"", "timeout": 5, "async": true }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [{ "type": "command", "command": "exec sh \"${CLAUDE_PLUGIN_ROOT}/resume.sh\"", "timeout": 5 }]
+      }
+    ]
+  }
+}

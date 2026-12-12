@@ -1,0 +1,8 @@
+{
+  "name": "resume",
+  "description": "Reports each Claude session's resume command over OSC 7577, so herdr-core restarts it after a reboot or core restart.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Michael Albertz"
+  }
+}
