@@ -1,0 +1,8 @@
+[Unit]
+Description=Rotate dotfiles logs
+
+[Service]
+Type=oneshot
+# Not "logrotate": systemd would link that state directory to the existing ~/.config/logrotate.
+StateDirectory=dotfiles
+ExecStart=/usr/sbin/logrotate --state %S/dotfiles/logrotate.status %E/logrotate/dotfiles.conf

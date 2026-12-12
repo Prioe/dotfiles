@@ -32,6 +32,8 @@ for the full list and semantics.
 - **Always edit files in this repository**, never directly in `~/`. After making changes, run `chezmoi apply` to deploy.
 - When tasked to modify configuration that is **not yet tracked** by chezmoi, ask the user whether it should be added to
   the repository before making changes.
+- Custom scripts, hooks and plugins log through `dotlog <tool> <level> <msg> [key=value...]`, which appends JSON lines
+  to `~/.local/state/dotfiles/<tool>.log`. A user timer rotates them; read them with `lnav ~/.local/state/dotfiles`.
 
 ## Commands
 

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://lnav.org/schemas/format-v1.schema.json",
+  "dotlog": {
+    "title": "dotlog",
+    "description": "JSON lines written by dotlog to ~/.local/state/dotfiles/<tool>.log",
+    "json": true,
+    "file-pattern": "/dotfiles/[^/]+\\.log(\\.[0-9]+(\\.gz)?)?$",
+    "timestamp-field": "time",
+    "level-field": "level",
+    "body-field": "msg",
+    "level": {
+      "debug": "^DEBUG$",
+      "info": "^INFO$",
+      "warning": "^WARN$",
+      "error": "^ERROR$"
+    },
+    "line-format": [
+      { "field": "__timestamp__" },
+      " ",
+      { "field": "level", "min-width": 5 },
+      " ",
+      { "field": "tool" },
+      " ",
+      { "field": "msg" }
+    ],
+    "value": {
+      "tool": { "kind": "string", "identifier": true },
+      "session": { "kind": "string", "identifier": true },
+      "event": { "kind": "string", "identifier": true }
+    }
+  }
+}

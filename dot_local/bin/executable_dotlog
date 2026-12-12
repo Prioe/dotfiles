@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+if [ $# -lt 3 ]; then
+  echo 'usage: dotlog TOOL LEVEL MSG [KEY=VALUE...]' >&2
+  exit 2
+fi
+tool=$1 level=$2 msg=$3
+shift 3
+case $tool in '' | .* | */*)
+  echo "dotlog: invalid tool name: $tool" >&2
+  exit 2
+  ;;
+esac
+
+dir=${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles
+mkdir -p "$dir"
+jq -cn \
+  --arg time "$(date +%Y-%m-%dT%H:%M:%S.%3N%:z)" \
+  --arg level "$level" \
+  --arg tool "$tool" \
+  --arg msg "$msg" \
+  '$ARGS.named + ($ARGS.positional | map(capture("^(?<k>[^=]+)=(?<v>.*)$"; "s") | {(.k): .v}) | add // {})
+   | .level |= ascii_upcase' \
+  --args "$@" >>"$dir/$tool.log"
