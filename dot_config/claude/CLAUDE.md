@@ -20,6 +20,15 @@ This file globally provides guidance to agentic code tools when working with cod
 - When asked to check grammar, spelling, or punctuation, consider running `languagetool` on the text.
   - prefer to provide the text you want to check using `languagetool <<<"Some text to check"` over using echo.
 
+### herdr-core (hc)
+
+When `$HC_TERMINAL_ID` is set, the session runs inside herdr-core. Load the `hc` skill before you:
+
+- run anything slow (builds, full test suites, `gh run watch`, installs): use `hc run --bg` and `hc wait`, so you stay
+  reachable instead of blocking in the Bash tool.
+- wait for a background program or a server to come up: use `hc wait`, never sleep or poll.
+- hand a scoped task to a helper agent that the user should be able to watch and steer.
+
 ### Python
 
 - Always check Python version first with `python --version`, fallback to Python 3.12 if command fails
