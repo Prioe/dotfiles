@@ -114,12 +114,3 @@ def registry_name() -> str | None:
         return json.loads(registry.read_text()).get("name")
     except (OSError, ValueError):
         return None
-
-
-def stable_session_name() -> str | None:
-    """The calling session's name when auto-rename will not change it: pinned or set by hand."""
-    name = registry_name()
-    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if not name or not session_id or DEFAULT_NAME.match(name):
-        return None
-    return None if load_state(session_id).get("last_name") == name else name
