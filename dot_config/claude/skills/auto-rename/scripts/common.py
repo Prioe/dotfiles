@@ -1,4 +1,4 @@
-"""Helpers shared by the workbench scripts: git, herdr and session-name state."""
+"""Helpers of the auto-rename script: git, herdr and session-name state."""
 
 import json
 import os
@@ -83,7 +83,7 @@ def repo_root(cwd: str | Path) -> Path | None:
 
 def data_dir() -> Path:
     # Outside a hook CLAUDE_PLUGIN_DATA is unset; this is the path Claude Code gives the hook.
-    path = Path(os.environ.get("CLAUDE_PLUGIN_DATA") or CLAUDE_DIR / "plugins/data/workbench-skills-dir")
+    path = Path(os.environ.get("CLAUDE_PLUGIN_DATA") or CLAUDE_DIR / "plugins/data/auto-rename-skills-dir")
     (path / "sessions").mkdir(parents=True, exist_ok=True)
     return path
 
