@@ -22,12 +22,9 @@ This file globally provides guidance to agentic code tools when working with cod
 
 ### herdr-core (hc)
 
-When `$HC_TERMINAL_ID` is set, the session runs inside herdr-core. Load the `hc` skill before you:
-
-- run anything slow (builds, full test suites, `gh run watch`, installs): use `hc run --bg` and `hc wait`, so you stay
-  reachable instead of blocking in the Bash tool.
-- wait for a background program or a server to come up: use `hc wait`, never sleep or poll.
-- hand a scoped task to a helper agent that the user should be able to watch and steer.
+When `$HC_TERMINAL_ID` is set, the session runs inside herdr-core. Load the `hc` skill before you run anything slow
+(builds, full test suites, `gh run watch`, installs), wait for a background program or server, or hand a task to a
+helper agent.
 
 ### Python
 
