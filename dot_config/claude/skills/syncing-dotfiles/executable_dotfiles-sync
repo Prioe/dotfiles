@@ -204,7 +204,7 @@ plan_and_apply() {
     x=${line:0:1} y=${line:1:1} path=${line:3}
     [[ $path == .chezmoiscripts/* ]] && continue
     if [ "$x" = " " ]; then
-      say "update: $path"
+      if [ "$y" = D ]; then say "remove: $path"; else say "update: $path"; fi
       include+=("$HOME/$path")
       continue
     fi
