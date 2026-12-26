@@ -46,6 +46,11 @@ if [[ -d ~/.local/bin ]]; then
   export PATH="$(find ~/.local/bin -type d | paste -sd ':' -):$PATH"
 fi
 
+# Non-interactive shells, such as herdr-core's base environment, never load .zshrc's mise plugin.
+if [[ -d "$XDG_DATA_HOME/mise/shims" ]]; then
+  export PATH="$XDG_DATA_HOME/mise/shims:$PATH"
+fi
+
 if [[ -d /home/linuxbrew/.linuxbrew ]]; then
   eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
 elif [[ -d ~/.linuxbrew ]]; then
