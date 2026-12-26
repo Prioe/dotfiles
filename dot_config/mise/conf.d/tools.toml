@@ -2,7 +2,7 @@
 node = "lts"
 rust = { version = "stable", profile = "minimal" }
 pnpm = 'latest'
-python = { version = "3.14", profile = "minimal" }
+python = { version = "3.15", profile = "minimal" }
 uv = 'latest'
 claude = 'latest'
 prettier = "latest"
@@ -12,7 +12,7 @@ typst = "latest"
 watchexec = "latest"
 opencode = "latest"
 pipx = "latest"
-glab = { version = "latest", provider = "gitlab", exe = "glab" }
+glab = "latest"
 "pipx:git-filter-repo" = "latest"
 "npm:gitlab-ci-local" = "latest"
 pre-commit = "latest"
