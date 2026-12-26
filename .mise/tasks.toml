@@ -3,3 +3,12 @@ run = "prettier --check ${STAGED:-.}"
 
 [pre-commit]
 depends = ["lint"]
+
+[container]
+description = "Open a shell in a throwaway container with these dotfiles applied (arg: arch or fedora)"
+usage = 'arg "[distro]" default="arch"'
+raw = true
+run = [
+  'docker build --build-arg "DISTRO=$usage_distro" -t "dotfiles:$usage_distro" .',
+  'docker run --rm -it "dotfiles:$usage_distro"',
+]

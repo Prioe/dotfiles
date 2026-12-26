@@ -41,6 +41,6 @@ for the full list and semantics.
 # Lint (Prettier formatting check)
 mise run lint
 
-# Container testing
-docker build -t dotfiles-test . && docker run --rm -it dotfiles-test
+# Shell in a throwaway container with these dotfiles applied
+mise run container [arch|fedora]
 ```
