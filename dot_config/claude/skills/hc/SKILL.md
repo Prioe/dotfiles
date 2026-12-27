@@ -15,6 +15,8 @@ Slow programs: start, then let hc notify you. Don't wait on them.
 - The same goes for helper agents: their `hc send` report reaches you without `hc wait --children`.
 - Use `hc wait` only when nothing else can happen until it returns: a server must be up before you can test it, or a
   plain-launched agent must be ready before you send its task. Keep the timeout short.
+- Run git commands that contact a remote (fetch, pull, push, clone) directly in Bash, never through `hc run` or
+  `hc exec`. hc does not pass on Claude's git settings, so git would use SSH and open a 1Password prompt.
 - The manual's "Slow commands" examples (`--no-notify` followed by `hc wait`) are outdated here. Ignore them.
 
 !`hc --skill`
