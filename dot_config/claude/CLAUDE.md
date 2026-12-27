@@ -9,8 +9,6 @@ This file globally provides guidance to agentic code tools when working with cod
 - Load the `avoiding-ui-slop` skill before building, styling or reviewing any user-facing UI or its copy.
 - Dotfiles are managed by chezmoi. Make dotfile changes in the source repo `~/.local/share/chezmoi` (and the work layer
   it links as `chezmoi-work/`, where present), never directly in `~/`, then apply them.
-- Make file changes with the Edit/Write tools, never via sed/python/perl one-liner rewrites; scripted rewrites hide the
-  diff from review.
 - Run each git operation (add, commit, push) as its own command, not chained with edits or other steps.
 - Don't pipe build/test/lint output through `tail`; let it stream. When output is genuinely overwhelming, use a content
   filter like `grep -E "FAIL|error"` which still streams.
