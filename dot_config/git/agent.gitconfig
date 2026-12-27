@@ -1,0 +1,13 @@
+# vim:filetype=gitconfig
+# Loaded only in Claude sessions, through GIT_CONFIG_* in the Claude settings.
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/
+
+[credential "https://github.com"]
+	helper =
+	helper = !gh auth git-credential
+
+[core]
+	# Absolute path: on WSL a wrapper named ssh forwards to ssh.exe and its 1Password agent
+	sshCommand = /usr/bin/ssh -o IdentityAgent=none -o BatchMode=yes

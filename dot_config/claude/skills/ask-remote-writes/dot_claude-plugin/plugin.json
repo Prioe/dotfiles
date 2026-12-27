@@ -1,0 +1,8 @@
+{
+  "name": "ask-remote-writes",
+  "description": "Asks for approval before git, gh and glab commands that write to a remote or print a token.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Michael Albertz"
+  }
+}

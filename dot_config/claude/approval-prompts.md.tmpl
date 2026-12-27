@@ -8,6 +8,8 @@
   {{- if hasPrefix "Bash(" $rule }}{{ $rule = $rule | trimPrefix "Bash(" | trimSuffix ")" | trimSuffix ":*" }}{{ end }}
   {{- if $i }},{{ end }} `{{ $rule }}`
   {{- end }}.
+- A hook also prompts for remote writes: every `git push`, and `gh` or `glab` commands that merge, delete, make API
+  writes or print a token.
 - When several actions of the same kind are due together (several label moves, several notes), combine them into
   one approval. Don't hold back or bundle unrelated actions to save prompts.
 - Never avoid a prompt. If an action would prompt, take the prompt. Don't change the spelling or flags, wrap the
