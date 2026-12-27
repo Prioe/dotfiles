@@ -87,6 +87,7 @@
     "write-a-skill": "off"
   },
   "env": {
+    "CLAUDE_CODE_SHELL": "/usr/bin/bash",
     "DISABLE_INSTALLATION_CHECKS": "1",
     "GIT_CONFIG_COUNT": "1",
     "GIT_CONFIG_KEY_0": "include.path",
