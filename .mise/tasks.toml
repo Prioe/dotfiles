@@ -1,6 +1,11 @@
 [lint]
 run = "prettier --check ${STAGED:-.}"
 
+[test]
+description = "Test the Claude hooks"
+env = { PYTHONDONTWRITEBYTECODE = "1" }
+run = "/usr/bin/python3 -m unittest discover -s tests"
+
 [pre-commit]
 depends = ["lint"]
 

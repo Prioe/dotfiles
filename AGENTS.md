@@ -41,6 +41,9 @@ for the full list and semantics.
 # Lint (Prettier formatting check)
 mise run lint
 
+# Test the Claude hooks
+mise run test
+
 # Shell in a throwaway container with these dotfiles applied
 mise run container [arch|fedora]
 ```

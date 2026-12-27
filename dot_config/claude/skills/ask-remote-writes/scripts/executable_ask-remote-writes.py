@@ -4,86 +4,63 @@
 import json
 import os
 import re
-import shlex
+import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 
 SHELLS = {"bash", "sh", "zsh", "dash"}
 COMMAND_RUNNERS = {"ssh", "hc", "watch"}
-SHELL_KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "noglob", "nocorrect"}
-ZSH_PUSH_SHORTCUTS = {
-    "gp", "gpd", "gpf", "gpf!", "gpoat", "gpod", "gpsup", "gpsupf", "gpu", "gpv",
-    "ggf", "ggfl", "ggp", "ggpnp", "ggpush", "grename", "gsd", "git-svn-dcommit-push",
-}  # fmt: skip
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
 FORGE_VALUE_OPTIONS = {"-R", "--repo", "--hostname"}
 
-ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
-HEREDOC = re.compile(r"^(.*?)<<-?[ \t]*(['\"\\]?)(\w+)['\"]?([^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.S | re.M)
+# Not the mise shim: it fails in projects whose mise config is not trusted.
+MISE_SHFMT = os.path.expanduser("~/.local/share/mise/installs/shfmt/latest/shfmt")
+# Stands in for expansions whose value is unknown; must stay valid shell.
+UNKNOWN = "$_"
 UNPARSED_WRITE = re.compile(
-    r"\b(git|gh|glab|g)\b.*\b(push|send-pack|dcommit|credential|merge|accept|delete|sync|api|token)\b", re.S
+    r"\b(git|gh|glab)\b.*\b(push|send-pack|dcommit|credential|merge|accept|delete|sync|api|token)\b", re.S
 )
 
 
-def strip_heredocs(text: str) -> str:
-    """Drop heredoc bodies that no shell executes, such as commit messages."""
-
-    def replace(m: re.Match) -> str:
-        before, quote, _, after, body = m.groups()
-        line = before.rsplit("\n", 1)[-1] + after
-        if any(os.path.basename(w) in SHELLS | COMMAND_RUNNERS for w in re.split(r"[\s;&|()\"]+", line)):
-            kept = body
-        elif quote:
-            kept = ""
-        else:
-            kept = "\n".join(substitutions(body, heredoc=True))
-        return f"{before} {after}\n{kept}\n"
-
-    return HEREDOC.sub(replace, text)
+class ParseError(Exception):
+    pass
 
 
-def substitutions(text: str, heredoc: bool = False) -> list[str]:
-    """The bodies of $(...), <(...), >(...) and backticks outside single quotes."""
-    found = []
-    i, double = 0, False
-    while i < len(text):
-        c = text[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == '"' and not heredoc:
-            double = not double
-        elif c == "'" and not double and not heredoc:
-            end = text.find("'", i + 1)
-            i = len(text) if end < 0 else end
-        elif c == "`":
-            end = text.find("`", i + 1)
-            end = len(text) if end < 0 else end
-            found.append(text[i + 1 : end])
-            i = end
-        elif c in "$<>" and text[i + 1 : i + 2] == "(":
-            depth, end = 1, i + 2
-            while end < len(text) and depth:
-                depth += {"(": 1, ")": -1}.get(text[end], 0)
-                end += 1
-            found.append(text[i + 2 : end - 1 if depth == 0 else end])
-            i = end - 1
-        i += 1
-    return found
+def parse(text: str) -> dict:
+    shfmt = MISE_SHFMT if os.access(MISE_SHFMT, os.X_OK) else shutil.which("shfmt")
+    if not shfmt:
+        raise ParseError("shfmt is not installed")
+    proc = subprocess.run([shfmt, "-ln", "bash", "--to-json"], input=text, capture_output=True, text=True, timeout=5)
+    if proc.returncode != 0:
+        raise ParseError("shfmt cannot parse the command")
+    return json.loads(proc.stdout)
 
 
-def split_commands(text: str) -> list[list[str]]:
-    lexer = shlex.shlex(text.replace("\\\n", " "), posix=True, punctuation_chars=";&|()<>\n")
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    commands = [[]]
-    for word in lexer:
-        if word and set(word) <= set(";&|()<>\n"):
-            commands.append([])
-        else:
-            commands[-1].append(word)
-    return [c for c in commands if c]
+def nodes(tree: object) -> Iterator[dict]:
+    if isinstance(tree, dict):
+        yield tree
+        tree = list(tree.values())
+    if isinstance(tree, list):
+        for child in tree:
+            yield from nodes(child)
+
+
+def word_text(word: dict, quoted: bool = False) -> str:
+    """The value of a shell word, with UNKNOWN in place of expansions."""
+    text = ""
+    for part in word.get("Parts", []):
+        value = part.get("Value", "")
+        match part["Type"]:
+            case "Lit":
+                text += re.sub(r'\\([$`"\\\n])' if quoted else r"\\(.)", r"\1", value, flags=re.S)
+            case "SglQuoted":
+                text += value
+            case "DblQuoted":
+                text += word_text(part, quoted=True)
+            case _:
+                text += UNKNOWN
+    return text
 
 
 def split_options(args: list[str], value_options: set[str]) -> tuple[list[str], list[str]]:
@@ -157,17 +134,8 @@ def check_forge(tool: str, args: list[str]) -> str | None:
     return None
 
 
-def check_command(words: list[str]) -> str | None:
-    start = 0
-    while start < len(words) and (words[start] in SHELL_KEYWORDS or ASSIGNMENT.match(words[start])):
-        start += 1
-    words = words[start:]
-    if not words:
-        return None
-    if words[0] in ZSH_PUSH_SHORTCUTS:
-        return f"{words[0]} (pushes)"
-    if words[0] == "g":
-        words = ["git", *words[1:]]
+def check_words(words: list[str]) -> str | None:
+    """Check each word as a possible command name, to see through env, timeout, xargs and the like."""
     for i, word in enumerate(words):
         name, args = os.path.basename(word), words[i + 1 :]
         reason = None
@@ -191,13 +159,24 @@ def check_command(words: list[str]) -> str | None:
 def check(text: str) -> str | None:
     """Why the command needs approval, or None."""
     try:
-        text = strip_heredocs(text)
-        for words in split_commands(text):
-            if reason := check_command(words):
+        tree = parse(text)
+    except (ParseError, OSError, ValueError, subprocess.SubprocessError) as e:
+        cause = e if isinstance(e, ParseError) else "shfmt failed"
+        return f"possible remote write ({cause})" if UNPARSED_WRITE.search(text) else None
+
+    found = list(nodes(tree))
+    commands = [[word_text(w) for w in n.get("Args", [])] for n in found if n.get("Type") == "CallExpr"]
+    for words in commands:
+        if reason := check_words(words):
+            return reason
+
+    names = {os.path.basename(w) for words in commands for w in words}
+    if names & (SHELLS | COMMAND_RUNNERS):
+        for node in found:
+            body = node.get("Hdoc") or (node.get("Op") == "<<<" and node.get("Word"))
+            if body and (reason := check(word_text(body))):
                 return reason
-        return next((r for body in substitutions(text) if (r := check(body))), None)
-    except (ValueError, RecursionError):
-        return "possible remote write in a command the hook cannot parse" if UNPARSED_WRITE.search(text) else None
+    return None
 
 
 def log(reason: str, session: str) -> None:
@@ -217,7 +196,7 @@ def main() -> None:
         session = event.get("session_id", "")
         reason = check(event["tool_input"]["command"])
     except Exception:
-        reason = "possible remote write; the hook failed to check it" if UNPARSED_WRITE.search(raw) else None
+        reason = "possible remote write (the hook failed to check it)" if UNPARSED_WRITE.search(raw) else None
     if not reason:
         return
     output = {

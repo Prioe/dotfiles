@@ -28,6 +28,7 @@ usage = "latest"
 age = "latest"
 gotestsum = "latest"
 yq = "latest"
+shfmt = "latest"
 
 [settings]
 experimental = true
