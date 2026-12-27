@@ -10,7 +10,8 @@ import sys
 from collections.abc import Iterator
 
 SHELLS = {"bash", "sh", "zsh", "dash"}
-COMMAND_RUNNERS = {"ssh", "hc", "watch"}
+COMMAND_RUNNERS = {"ssh", "watch"}
+HC_VALUE_OPTIONS = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
 FORGE_VALUE_OPTIONS = {"-R", "--repo", "--hostname"}
 
@@ -134,6 +135,14 @@ def check_forge(tool: str, args: list[str]) -> str | None:
     return None
 
 
+def check_hc(args: list[str]) -> str | None:
+    """hc runs a single string as a shell command; other text is a prompt for an agent."""
+    if args[:1] not in (["run"], ["exec"]):
+        return None
+    _, rest = split_options(args[1:], HC_VALUE_OPTIONS)
+    return check(rest[0]) if len(rest) == 1 else None
+
+
 def check_words(words: list[str]) -> str | None:
     """Check each word as a possible command name, to see through env, timeout, xargs and the like."""
     for i, word in enumerate(words):
@@ -149,6 +158,8 @@ def check_words(words: list[str]) -> str | None:
             flag = next((n for n, a in enumerate(args) if re.fullmatch(r"-\w*c", a)), None)
             if flag is not None and flag + 1 < len(args):
                 reason = check(args[flag + 1])
+        elif name == "hc":
+            reason = check_hc(args)
         elif name in COMMAND_RUNNERS:
             reason = next((r for a in args if " " in a and (r := check(a))), None)
         if reason:
