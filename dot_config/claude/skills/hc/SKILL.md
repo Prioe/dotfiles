@@ -11,27 +11,29 @@ at; everything else runs in your own tools.
 
 ### What runs where
 
-| Kind of command                                                      | Run it with                               |
-| -------------------------------------------------------------------- | ----------------------------------------- |
-| Server, dev or try app                                               | hc, then `hc wait X --output "listening"` |
-| Build, test suite, checks, install                                   | hc                                        |
-| Long job: copy, backup, download, recording, benchmark               | hc, with progress output                  |
-| CI run                                                               | hc, `gh run watch`                        |
-| Helper agent                                                         | hc                                        |
-| Only waits: for a condition, a lock, a comment, or retries a send    | Bash with `run_in_background`             |
-| Watches something that has its own screen or log, for several events | Monitor                                   |
-| Done in a few seconds                                                | Bash                                      |
-| Git with a remote (fetch, pull, push, clone)                         | Bash: hc lacks Claude's git config        |
+| Kind of command                                                      | Run it with                        |
+| -------------------------------------------------------------------- | ---------------------------------- |
+| Server, dev or try app                                               | hc                                 |
+| Build, test suite, checks, install                                   | hc                                 |
+| Long job: copy, backup, download, recording, benchmark               | hc, with progress output           |
+| CI run                                                               | hc, `gh run watch`                 |
+| Helper agent                                                         | hc                                 |
+| Only waits: for a condition, a lock, a comment, or retries a send    | Bash with `run_in_background`      |
+| Watches something that has its own screen or log, for several events | Monitor                            |
+| Done in a few seconds                                                | Bash                               |
+| Git with a remote (fetch, pull, push, clone)                         | Bash: hc lacks Claude's git config |
 
 Real work that first has to wait for a lock still belongs in hc. Print a line before the wait, because `flock` is
 silent: `hc run --bg --name check "echo 'waiting for the lock'; flock $L sh -c 'echo started; mise run check'"`
 
 ### Start, then let hc notify you
 
-- Use `hc run --bg --name X`, without `--no-notify`. Ignore the manual's examples of `--no-notify` with `hc wait`.
+- Always use `hc run --bg --name X`, without `--no-notify` or `--rm` (it deletes the output). Ignore the manual's "Slow
+  commands" examples.
 - Keep working, or end your turn. hc sends a note when X exits, and helper agents report with `hc send`. Then
   `hc read X --lines 60` and `hc rm X`.
 - Use `hc wait` only when nothing else can happen first, such as a server that must be up. Keep the timeout short.
+  `hc wait X --output "listening"` misses a line printed before the wait starts, so check `hc read X` first.
 - Put `timeout 30m` (or what fits) in front of anything that could hang. A hung program never sends a note.
 
 ### Keep the output visible
