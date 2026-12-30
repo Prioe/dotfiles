@@ -9,7 +9,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 
-SHELLS = {"bash", "sh", "zsh", "dash"}
+SHELLS = {"bash", "sh", "zsh", "dash", "script"}
 COMMAND_RUNNERS = {"ssh", "watch"}
 HC_VALUE_OPTIONS = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}

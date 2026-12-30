@@ -53,6 +53,8 @@ ASK = [
     'hc run --name x "cd x && git push"',
     'hc exec "git push"',
     'hc run bash -c "git push"',
+    'script -qefc "git push" out.log',
+    'hc run --bg --name x script -qefc "cd x && git push" out.log',
     "git subtree push --prefix x o m",
     "git lfs push origin main",
     "git send-pack x",
