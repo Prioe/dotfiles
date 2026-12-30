@@ -1,0 +1,590 @@
+#!/usr/bin/python3 -I
+"""Helper of the hc-supervisor skill: notes folder, workers in hc, watcher and cleanup."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import tomllib
+from datetime import datetime
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parent.parent
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,27}")
+REVIEWER_SUFFIX = "-rv"
+STOPPED = {"done", "idle"}
+HC_BLOCKED = 9
+LONG_REPORT = 1500
+
+
+class SupError(Exception):
+    pass
+
+
+def run(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+
+
+def git(*args: str, cwd: Path) -> str:
+    proc = run("git", *args, cwd=cwd)
+    if proc.returncode != 0:
+        raise SupError(f"git {' '.join(args)}: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def hc(*args: str) -> subprocess.CompletedProcess:
+    return run("hc", *args)
+
+
+def hc_json(*args: str) -> dict:
+    proc = hc(*args)
+    if proc.returncode != 0:
+        raise SupError(f"hc {args[0]}: {(proc.stderr or proc.stdout).strip()}")
+    return json.loads(proc.stdout or "{}")
+
+
+def log(level: str, msg: str, **fields: object) -> None:
+    dotlog = shutil.which("dotlog")
+    if dotlog:
+        run(dotlog, "hc-supervisor", level, msg, *(f"{k}={v}" for k, v in fields.items()))
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def ago(ms: int, now: int) -> str:
+    minutes = max(0, now - ms) // 60000
+    return f"{minutes} min" if minutes < 120 else f"{minutes // 60} h"
+
+
+def merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for key, value in over.items():
+        out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
+def load_settings(profile: dict, defaults: dict) -> dict:
+    """Defaults, then the level's policy, then the profile's own lines."""
+    levels = defaults["levels"]
+    level = profile.get("level")
+    if level not in levels:
+        raise SupError(f"profile.toml: level must be one of {', '.join(levels)}, not {level!r}")
+    if "paths" in profile:
+        raise SupError("profile.toml: [paths] belongs in defaults.toml, the notes are found through it")
+    base = {k: v for k, v in defaults.items() if k not in ("levels", "meaning")}
+    settings = merge(merge(base, {"policy": levels[level]}), profile)
+    for key, value in settings["policy"].items():
+        known = defaults["meaning"].get(key, {})
+        if value not in known:
+            raise SupError(f"profile.toml: policy.{key} must be one of {', '.join(known) or 'nothing'}, not {value!r}")
+    return settings
+
+
+def expand(path: str) -> Path:
+    env = {"XDG_DATA_HOME": str(Path.home() / ".local/share")} | {k: v for k, v in os.environ.items() if v}
+    return Path(re.sub(r"\$(\w+)", lambda m: env.get(m[1], m[0]), path)).expanduser()
+
+
+def main_checkout(cwd: Path) -> Path:
+    """The checkout that holds .git; for bare repositories and submodules the current checkout."""
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd))
+    if common.name == ".git" and git("rev-parse", "--is-bare-repository", cwd=common) != "true":
+        return common.parent
+    return Path(git("rev-parse", "--show-toplevel", cwd=cwd))
+
+
+def project_name(main: Path) -> str:
+    url = run("git", "config", "--get", "remote.origin.url", cwd=main).stdout.strip()
+    match = re.fullmatch(r"(?:https?|ssh|git)://(?:[^/@]*@)?([^/:]+)(?::\d+)?/(.+?)(?:\.git)?/?", url) or re.fullmatch(
+        r"(?:[^/@:]+@)?([^/:]+):(?!//)(.+?)(?:\.git)?/?", url
+    )
+    parts = [match[1], *match[2].split("/")] if match else [main.name]
+    parts = [re.sub(r"[^a-z0-9._-]+", "-", p.lower()) for p in parts]
+    return "/".join(p for p in parts if p.strip("."))
+
+
+class Project:
+    def __init__(self, cwd: Path, defaults: dict | None = None):
+        self.defaults = defaults or tomllib.loads((SKILL / "defaults.toml").read_text())
+        self.main = main_checkout(cwd)
+        self.root = expand(self.defaults["paths"]["notes"])
+        link = self.defaults["paths"]["link"]
+        self.link = self.main / link if link else None
+        linked = self.link.resolve() if self.link and self.link.is_symlink() else None
+        inside = linked and linked.is_relative_to(self.root.resolve())
+        self.notes = linked if inside else self.root / project_name(self.main)
+        self.name = str(self.notes.relative_to(self.root.resolve() if inside else self.root))
+
+    def check_owner(self, notes: Path) -> None:
+        owner = notes / "checkout"
+        other = Path(owner.read_text().strip()) if owner.exists() else self.main
+        if other != self.main and other.exists():
+            raise SupError(f"{notes} belongs to {other}. Choose another name: sup init --name <name>")
+
+    @property
+    def settings(self) -> dict:
+        self.check_owner(self.notes)
+        profile = self.notes / "profile.toml"
+        if not profile.exists():
+            raise SupError(f"no profile yet at {profile}: do the setup first")
+        return load_settings(tomllib.loads(profile.read_text()), self.defaults)
+
+    def feature(self, name: str) -> Path:
+        return self.notes / "features" / name.removesuffix(REVIEWER_SUFFIX)
+
+    def terminals(self) -> list[dict]:
+        listed = hc_json("ls", "--label", f"sup.project={self.name}")["terminals"]
+        return [hc_json("get", t["address"]) for t in listed if t["state"] == "live"]
+
+    def terminal(self, name: str) -> dict:
+        for t in self.terminals():
+            if name in (t["name"], t["address"]):
+                return t
+        raise SupError(f"no live worker or reviewer {name!r} in {self.name}")
+
+
+def label(address: str, **labels: object) -> None:
+    hc_json("label", address, *(f"sup.{k}={v}" for k, v in labels.items()))
+
+
+def stamp(terminal: dict, key: str) -> int:
+    return int(terminal["labels"].get(f"sup.{key}") or 0)
+
+
+def state_of(terminal: dict) -> str:
+    return (terminal.get("status") or {}).get("state", "running")
+
+
+def context_of(screen: str, pattern: str) -> int | None:
+    found = re.findall(pattern, screen) if pattern else []
+    return int(found[-1]) if found else None
+
+
+def cmd_init(project: Project, args: argparse.Namespace) -> None:
+    notes = project.root / args.name if args.name else project.notes
+    project.check_owner(notes)
+    link = project.link
+    if args.name and not link:
+        raise SupError("--name needs paths.link, or the notes cannot be found again")
+    if link and (link.exists() or link.is_symlink()):
+        if not link.is_symlink():
+            raise SupError(f"{link} exists and is not a link. Move it away first")
+        if link.exists() and link.resolve() != notes.resolve():
+            raise SupError(f"{link} already points to {link.resolve()}")
+    (notes / "features").mkdir(parents=True, exist_ok=True)
+    (notes / "checkout").write_text(f"{project.main}\n")
+    if link:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.unlink(missing_ok=True)
+        link.symlink_to(notes)
+    exclude = git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude", cwd=project.main)
+    for place in filter(None, (link, project.main / project.defaults["paths"]["worktrees"])):
+        if not place.is_relative_to(project.main):
+            continue
+        if run("git", "check-ignore", "-q", f"{place}", cwd=project.main).returncode != 0:
+            print(f"NOT IGNORED: add '{place.relative_to(project.main)}' (no slash at the end) to {exclude}")
+    print(f"notes: {notes}")
+
+
+def cmd_begin(project: Project, _args: argparse.Namespace) -> None:
+    print(f"project: {project.name}\nmain checkout: {project.main}\nnotes: {project.notes}")
+    print(f"script: {Path(__file__).resolve()}")
+    if not (project.notes / "profile.toml").exists():
+        print("\nNO PROFILE. Read references/setup.md and do the setup before anything else.")
+        return
+    settings = project.settings
+    if project.link and not project.link.exists():
+        print("The link in the checkout is missing: run `sup init`.")
+    print(f"level: {settings['level']}")
+    for key, value in settings["policy"].items():
+        print(f"{key}: {value}: {project.defaults['meaning'][key][value]}")
+    for table in ("project", "worker", "supervisor", "watch"):
+        print("\n".join(f"{table}.{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in settings[table].items()))
+    note = github_note(project)
+    if note:
+        print(note)
+    state = project.notes / "state.md"
+    print(f"\n--- state.md\n{state.read_text() if state.exists() else 'none yet'}")
+    since = state.stat().st_mtime if state.exists() else 0
+    for reports in sorted(project.notes.glob("features/*/reports.md")):
+        if reports.stat().st_mtime > since:
+            print(f"--- newer than state.md: {reports}\n{reports.read_text().rpartition(chr(10) + '## ')[2]}")
+    print("--- workers")
+    cmd_status(project, _args)
+
+
+def compose_task(project: Project, settings: dict, name: str, role: str, brief: Path) -> Path:
+    rules = (SKILL / "references" / "worker-rules.md").read_text()
+    shared, _, own = rules.partition(f"<!-- {role} -->")
+    text = shared.partition("<!-- ")[0] + own.partition("<!-- ")[0]
+    extra = "\n".join(f"- {r}" for r in settings["project"]["rules"])
+    values = {
+        "sup": str(Path(__file__).resolve()),
+        "notes": str(project.feature(name)),
+        "lock": str(project.root / "heavy.lock"),
+        "check": settings["project"]["check"] or "the project's checks",
+        "rules": f"\n## Rules of this project\n\n{extra}\n" if extra else "",
+    }
+    task = project.feature(name) / f"{role}-task.md"
+    filled = re.sub(r"\{(\w+)\}", lambda m: values.get(m[1], m[0]), text).strip()
+    task.write_text(f"{brief.read_text().rstrip()}\n\n{filled}\n")
+    return task
+
+
+def add_worktree(project: Project, settings: dict, feature: str, branch: str, base: str) -> Path:
+    path = project.main / settings["paths"]["worktrees"] / feature
+    if path.exists():
+        return path
+    if base.startswith("origin/"):
+        fetched = run("git", "fetch", "--quiet", "origin", cwd=project.main)
+        if fetched.returncode != 0:
+            raise SupError(f"git fetch failed, nothing started: {fetched.stderr.strip()}")
+    known = run("git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=project.main).returncode == 0
+    new = [str(path), branch] if known else ["--no-track", "-b", branch, str(path), base]
+    git("worktree", "add", *new, cwd=project.main)
+    return path
+
+
+def cmd_start(project: Project, args: argparse.Namespace) -> None:
+    settings = project.settings
+    if not SLUG.fullmatch(args.feature):
+        raise SupError("a feature name has 1 to 28 characters: a-z, 0-9 and -")
+    reviewer = args.role == "reviewer"
+    name = args.feature + (REVIEWER_SUFFIX if reviewer else "")
+    live = project.terminals()
+    if any(t["name"] == name for t in live):
+        raise SupError(f"{name} is already running")
+    workers = [t["name"] for t in live if t["labels"].get("sup.role") == "worker"]
+    if not reviewer and len(workers) >= settings["worker"]["max"]:
+        raise SupError(f"{len(workers)} workers are running, the limit is {settings['worker']['max']}: {workers}")
+    brief = args.brief or project.feature(name) / ("review-brief.md" if reviewer else "brief.md")
+    if not brief.exists():
+        raise SupError(f"write the brief first: {brief}")
+    if reviewer:
+        cwd = project.main / settings["paths"]["worktrees"] / args.feature
+        if not cwd.exists():
+            raise SupError(f"no worktree to review at {cwd}")
+    else:
+        base = args.base or settings["project"]["base"]
+        cwd = add_worktree(project, settings, args.feature, args.branch or args.feature, base)
+    project.feature(name).mkdir(parents=True, exist_ok=True)
+    task = compose_task(project, settings, name, args.role, brief)
+    prompt = f"You are the {args.role} for {args.feature}. Read {task} completely, then do what it says."
+    labels = {"project": project.name, "feature": args.feature, "role": args.role, "told": now_ms()}
+    labels["reports"] = project.feature(name) / "reports.md"
+    flags = [part for k, v in labels.items() for part in ("--label", f"sup.{k}={v}")]
+    # hc's own PATH lacks what the caller's shell adds, such as mise's tools.
+    command = ["env", f"PATH={os.environ['PATH']}", *settings["worker"]["command"], prompt]
+    started = hc_json("run", "--bg", "--name", name, "--cwd", str(cwd), *flags, "--", *command)
+    log("info", "started", project=project.name, name=name, terminal=started["address"])
+    print(f"started {name} ({started['address']}) in {cwd}")
+    for _ in range(30):
+        time.sleep(1)
+        status = hc_json("get", started["address"]).get("status") or {}
+        if status.get("state") == "working":
+            return
+        if status.get("state") in ("blocked", "error"):
+            print(f"NOT RUNNING YET: {status['state']}: {status.get('msg', '')}. Look: hc read {name}")
+            return
+    print(f"NOT RUNNING YET after 30 s. Look: hc read {name}")
+
+
+def read_text(words: list[str]) -> str:
+    text = " ".join(words) if words else sys.stdin.read()
+    if not text.strip():
+        raise SupError("the message is empty")
+    return text.strip()
+
+
+def cmd_tell(project: Project, args: argparse.Namespace) -> None:
+    terminal = project.terminal(args.name)
+    sent = hc("send", terminal["address"], read_text(args.text))
+    if sent.returncode != 0:
+        raise SupError(f"NOT SENT to {args.name}, it is {state_of(terminal)}: {(sent.stderr or sent.stdout).strip()}")
+    label(terminal["address"], told=now_ms())
+    print(f"sent to {args.name}")
+
+
+def cmd_compact(project: Project, args: argparse.Namespace) -> None:
+    settings, terminal = project.settings, project.terminal(args.name)
+    command, pattern = settings["worker"]["compact_command"], settings["worker"]["context_pattern"]
+    if not command or not pattern:
+        raise SupError("needs worker.compact_command and worker.context_pattern. Start a new worker instead")
+    address = terminal["address"]
+    if state_of(terminal) not in STOPPED:
+        raise SupError(f"{args.name} is {state_of(terminal)}. It has to save its progress and stop first")
+    before = context_of(hc("read", address, "--lines", "0").stdout, pattern)
+    # hc send wraps its text in a tag, so a slash command has to be typed.
+    hc("keys", address, *command)
+    time.sleep(1)
+    if before is None or command not in hc("read", address, "--lines", "0").stdout:
+        raise SupError(f"could not type {command}. Look: hc read {args.name}")
+    hc("keys", address, "enter")
+    for _ in range(100):
+        time.sleep(5)
+        after = context_of(hc("read", address, "--lines", "0").stdout, pattern)
+        if after is not None and after < before / 2:
+            break
+    else:
+        raise SupError(f"{args.name} is still at {before}% after 8 minutes. Look: hc read {args.name}")
+    folder, role = project.feature(args.name), terminal["labels"].get("sup.role", "worker")
+    text = f"You were compacted. Read {folder}/{role}-task.md and, if it exists, {folder}/progress.md. Then go on."
+    args.text = [" ".join([text, *args.text])]
+    cmd_tell(project, args)
+    print(f"context: {before}% before, {after}% now")
+
+
+def cmd_report(_project: None, args: argparse.Namespace) -> None:
+    text = read_text(args.text)
+    me = hc_json("get", os.environ.get("HC_TERMINAL_ID") or "this-is-no-hc-terminal")
+    name, now = me["name"], now_ms()
+    if "sup.reports" not in me["labels"]:
+        raise SupError("this terminal was not started with `sup start`")
+    path = Path(me["labels"]["sup.reports"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(f"\n## {datetime.now():%Y-%m-%d %H:%M} {name}\n\n{text}\n")
+    short = text if len(text) <= LONG_REPORT else f"{text[:LONG_REPORT]}... (all of it: {path})"
+    sent = hc("send", me["parent"], f"[{name}] {short}") if me.get("parent") else None
+    delivered = bool(sent and sent.returncode == 0)
+    label(me["address"], reported=now, unsent="" if delivered else now, **({"told": now + 1} if args.going_on else {}))
+    later = f"saved in {path}; the supervisor gets it as soon as it can. Do not send it again."
+    print("reported" if delivered else later)
+
+
+def alarms(terminals: list[dict], settings: dict, now: int, seen: dict) -> list[str]:
+    """Texts of the new alarms. Each one is kept in seen until its cause is gone."""
+    quiet, stalled = (settings["watch"][k] * 60000 for k in ("quiet_minutes", "stalled_minutes"))
+    due = {}
+    for t in terminals:
+        name, state, since = t["name"], state_of(t), t.get("status_ms") or now
+        told, reported, unsent = (stamp(t, k) for k in ("told", "reported", "unsent"))
+        if unsent:
+            due[f"{name} unsent {unsent}"] = f"{name} has a report that could not be delivered: read its reports.md."
+        patience = stalled if t["has_children"] else quiet
+        if state in STOPPED and told > reported and now - since >= patience:
+            still = " Programs it started still run." if t["has_children"] else ""
+            due[f"{name} quiet {told}"] = f"{name} stopped {ago(since, now)} ago without a report.{still}"
+        frozen = now - t["screen_since"]
+        if state == "working" and frozen >= stalled:
+            text = f"{name} says working, but nothing moved for {frozen // 60000} min."
+            due[f"{name} stalled {t['screen_since']}"] = text
+        if (t["context"] or 0) >= settings["worker"]["compact_at"]:
+            due[f"{name} context"] = f"{name} has used {t['context']}% of its context."
+    new = [text for key, text in due.items() if key not in seen]
+    seen.clear()
+    seen.update(dict.fromkeys(due, now))
+    return new
+
+
+def observe(project: Project, settings: dict, screens: dict, now: int) -> list[dict]:
+    terminals = project.terminals()
+    parents = {t.get("parent") for t in hc_json("ls")["terminals"]}
+    for t in terminals:
+        t["has_children"] = t["address"] in parents
+        screen = hc("read", t["address"], "--lines", "0").stdout
+        # Timers and spinners move on a hung worker too.
+        still = hashlib.sha1(re.sub(r"[\d\W_]+", "", screen).encode()).hexdigest()
+        last, since = screens.get(t["address"], (None, now))
+        t["screen_since"] = since if still == last else now
+        screens[t["address"]] = (still, t["screen_since"])
+        t["context"] = context_of(screen, settings["worker"]["context_pattern"])
+    return terminals
+
+
+def watcher_pid(project: Project) -> int | None:
+    try:
+        pid = int((project.notes / "watch.pid").read_text())
+        return pid if b"sup\0watch" in Path(f"/proc/{pid}/cmdline").read_bytes() else None
+    except (OSError, ValueError):
+        return None
+
+
+def cmd_watch(project: Project, _args: argparse.Namespace) -> None:
+    old = watcher_pid(project)
+    if old:
+        os.kill(old, signal.SIGTERM)
+    (project.notes / "watch.pid").write_text(str(os.getpid()))
+    memory = project.notes / "watch.json"
+    seen = json.loads(memory.read_text()) if memory.exists() else {}
+    screens: dict = {}
+    while True:
+        settings, now = project.settings, now_ms()
+        try:
+            found = alarms(observe(project, settings, screens, now), settings, now, seen)
+        except SupError as e:
+            log("warn", "watch failed once", error=e)
+            found = []
+        memory.write_text(json.dumps(seen))
+        if found:
+            log("info", "alarm", project=project.name, alarms=" ".join(found))
+            print("\n".join(found))
+            print("See references/recovery.md, then start `sup watch` again.")
+            return
+        time.sleep(settings["watch"]["every_seconds"])
+
+
+def openspec_progress(cwd: Path, feature: str) -> str:
+    proc = run("env", "OPENSPEC_TELEMETRY=0", "openspec", "list", "--json", cwd=cwd)
+    try:
+        changes = json.loads(proc.stdout)["changes"]
+    except (ValueError, KeyError):
+        return "?"
+    mine = [c for c in changes if c["name"] == feature] or changes
+    return " ".join(f"{c['completedTasks']}/{c['totalTasks']}" for c in mine) or "archived or none"
+
+
+def pull_requests(project: Project) -> dict[str, dict]:
+    if not shutil.which("gh") or "github.com" not in run("git", "remote", "-v", cwd=project.main).stdout:
+        return {}
+    fields = "number,state,headRefName,headRefOid"
+    proc = run("gh", "pr", "list", "--state", "all", "--limit", "60", "--json", fields, cwd=project.main)
+    listed = json.loads(proc.stdout) if proc.returncode == 0 else []
+    return {p["headRefName"]: p for p in reversed(listed)}
+
+
+def cmd_status(project: Project, _args: argparse.Namespace) -> None:
+    settings, now, prs = project.settings, now_ms(), pull_requests(project)
+    base = settings["project"]["base"]
+    terminals = observe(project, settings, {}, now)
+    for t in terminals:
+        told, reported = stamp(t, "told"), stamp(t, "reported")
+        waits = "report expected" if told > reported else f"waits for you, reported {ago(reported, now)} ago"
+        since = f" since {ago(t['status_ms'], now)}" if t.get("status_ms") else ""
+        context = f", context {t['context']}%" if t["context"] is not None else ""
+        print(f"{t['name']} ({t['address']}): {state_of(t)}{since}{context}, {waits}")
+    if not terminals:
+        print("no workers are running")
+    folder = project.main / settings["paths"]["worktrees"]
+    for tree in sorted(p for p in project.notes.glob("features/*") if (folder / p.name).exists()):
+        path = folder / tree.name
+        branch = git("branch", "--show-current", cwd=path)
+        ahead = run("git", "rev-list", "--count", f"{base}..HEAD", cwd=path).stdout.strip() or "?"
+        dirty = len(git("status", "--porcelain", cwd=path).splitlines())
+        parts = [f"{ahead} commits on {base}", f"{dirty} changed files"]
+        if settings["project"]["planning"] == "openspec":
+            parts.append(f"OpenSpec tasks {openspec_progress(path, tree.name)}")
+        if branch in prs:
+            parts.append(f"PR #{prs[branch]['number']} {prs[branch]['state'].lower()}")
+        print(f"worktree {tree.name}: branch {branch}, {', '.join(parts)}")
+    print(f"watcher: {'running' if watcher_pid(project) else 'NOT RUNNING'}")
+
+
+def github_note(project: Project) -> str | None:
+    if not shutil.which("gh") or "github.com" not in run("git", "remote", "-v", cwd=project.main).stdout:
+        return None
+    viewed = run("gh", "repo", "view", "--json", "nameWithOwner,deleteBranchOnMerge", cwd=project.main)
+    if viewed.returncode != 0:
+        return f"GitHub: could not check the repository: {viewed.stderr.strip()}"
+    repo = json.loads(viewed.stdout)
+    if repo["deleteBranchOnMerge"]:
+        return None
+    login = run("gh", "api", "user", "--jq", ".login").stdout.strip()
+    own = login and repo["nameWithOwner"].lower().startswith(f"{login.lower()}/")
+    ask = "The repository is the user's own: turn it on and say so" if own else "Not the user's own: ask first"
+    return f"GitHub keeps merged branches. {ask}: gh repo edit {repo['nameWithOwner']} --delete-branch-on-merge"
+
+
+def is_merged(project: Project, branch: str, head: str, base: str) -> bool:
+    pr = pull_requests(project).get(branch)
+    if pr and pr["state"] == "MERGED" and pr["headRefOid"] == head:
+        return True
+    # Squash merges leave no ancestor: then merging again must change nothing.
+    merged = run("git", "merge-tree", "--write-tree", base, head, cwd=project.main)
+    return merged.returncode == 0 and merged.stdout.strip() == git("rev-parse", f"{base}^{{tree}}", cwd=project.main)
+
+
+def cmd_finish(project: Project, args: argparse.Namespace) -> None:
+    settings = project.settings
+    base = settings["project"]["base"]
+    path = project.main / settings["paths"]["worktrees"] / args.feature
+    if not path.exists():
+        raise SupError(f"no worktree at {path}")
+    if Path.cwd().is_relative_to(path):
+        raise SupError(f"nothing removed, your shell is inside. First: cd {project.main}")
+    if base.startswith("origin/"):
+        git("fetch", "--quiet", "--prune", "origin", cwd=project.main)
+    branch, head = git("branch", "--show-current", cwd=path), git("rev-parse", "HEAD", cwd=path)
+    dirty = git("status", "--porcelain", cwd=path)
+    if dirty:
+        raise SupError(f"nothing removed, {path} has changes:\n{dirty}")
+    if not is_merged(project, branch, head, base):
+        raise SupError(f"nothing removed, {branch} at {head[:9]} is not what was merged into {base}")
+    mine = [t for t in project.terminals() if t["labels"].get("sup.feature") == args.feature]
+    ending = {t["address"] for t in mine}
+    others = []
+    for listed in hc_json("ls")["terminals"]:
+        t = hc_json("get", listed["address"])
+        places = {t["cwd"], (t.get("foreground") or {}).get("cwd")}
+        if t["address"] in ending or not any(p and Path(p).is_relative_to(path) for p in places):
+            continue
+        if t["die_with_parent"] and t["parent"] in ending:
+            ending.add(t["address"])
+        else:
+            others.append(f"{t['address']} {t['name'] or ''}")
+    if others:
+        raise SupError(f"nothing removed, still running in {path}: {', '.join(others)}. Stop what you started: hc kill")
+    for t in mine:
+        hc("kill", t["address"])
+        hc("rm", t["address"])
+    git("worktree", "remove", str(path), cwd=project.main)
+    git("branch", "-D", branch, cwd=project.main)
+    log("info", "finished", project=project.name, feature=args.feature, head=head)
+    print(f"removed the worktree, the branch {branch} (was {head[:9]}) and {len(mine)} terminals. The notes stay.")
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="sup", description=__doc__)
+    commands = top.add_subparsers(dest="command", required=True)
+
+    def add(name: str, action, text: str) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, help=text, description=text)
+        sub.set_defaults(action=action)
+        return sub
+
+    add("begin", cmd_begin, "show settings, state and workers; changes nothing")
+    init = add("init", cmd_init, "create the notes folder and its link")
+    init.add_argument("--name", help="folder below the notes root, instead of the name from the git remote")
+    start = add("start", cmd_start, "start a worker or a reviewer")
+    start.add_argument("feature")
+    start.add_argument("--role", choices=["worker", "reviewer"], default="worker")
+    start.add_argument("--brief", type=Path, help="default: brief.md or review-brief.md in the feature's notes")
+    start.add_argument("--branch", help="default: the feature's name")
+    start.add_argument("--base", help="default: project.base")
+    tell = add("tell", cmd_tell, "send a message to a worker; without text it is read from stdin")
+    tell.add_argument("name")
+    tell.add_argument("text", nargs="*")
+    compact = add("compact", cmd_compact, "compact a stopped worker and send it on; takes a few minutes")
+    compact.add_argument("name")
+    compact.add_argument("text", nargs="*", help="what else to tell it afterwards")
+    report = add("report", cmd_report, "for workers: report to the supervisor; without text it is read from stdin")
+    report.add_argument("--going-on", action="store_true", help="you keep working and will report again")
+    report.add_argument("text", nargs="*")
+    add("watch", cmd_watch, "wait until a worker needs attention")
+    add("status", cmd_status, "show workers and worktrees")
+    finish = add("finish", cmd_finish, "remove worker, worktree and branch of a merged feature")
+    finish.add_argument("feature")
+    return top
+
+
+def main() -> int:
+    args = parser().parse_args()
+    try:
+        args.action(None if args.command == "report" else Project(Path.cwd()), args)
+    except (SupError, OSError, ValueError) as e:
+        print(f"sup {args.command}: {e}", file=sys.stdout if args.command == "begin" else sys.stderr)
+        # A failing command would keep the skill from loading at all.
+        return 0 if args.command == "begin" else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

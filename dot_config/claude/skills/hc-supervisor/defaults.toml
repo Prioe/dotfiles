@@ -1,0 +1,80 @@
+# Every value of the hc-supervisor skill that depends on the person or the machine.
+# A project's profile.toml overrides single values here, except [paths].
+
+[paths]
+# XDG_DATA_HOME counts as ~/.local/share if it is not set.
+notes = "$XDG_DATA_HOME/hc-supervisor"
+# Relative to the main checkout. An empty link means no link.
+link = ".agents/supervisor"
+worktrees = ".claude/worktrees"
+
+[worker]
+command = ["claude", "--permission-mode", "auto"]
+max = 3
+# Finds the fill level of the context on a worker's screen. Empty turns that alarm off.
+context_pattern = 'Context \S+ +(\d+)%'
+compact_at = 70
+# Typed into the worker's terminal. Empty means that a full worker is replaced by a new one.
+compact_command = "/compact"
+
+[supervisor]
+handover_at = 60
+
+[watch]
+every_seconds = 60
+quiet_minutes = 10
+stalled_minutes = 30
+
+[project]
+base = "origin/main"
+check = ""
+try = ""
+tasks = ""
+planning = "plain" # plain | openspec
+deploys_on_merge = false
+rules = []
+
+# The values a policy can have. The supervisor sees the text next to the chosen one.
+[meaning.plan]
+approve = "the user approves every plan before any code"
+questions = "only open product questions go to the user"
+decide = "you settle the plan yourself"
+
+[meaning.choices]
+ask = "every product choice goes to the user"
+recommend = "product choices go to the user, each with your recommendation"
+small = "you make small, reversible product choices and list them; big ones go to the user"
+
+[meaning.merge]
+ask = "the user approves every merge"
+feature = "one approval per feature covers push, fixes, merge and cleanup; changes to docs or tests alone need none"
+auto = "merge once all checks and the review are clean, then say so"
+
+[meaning.next]
+ask = "the user picks the next task; suggest one"
+queue = "take the next task from project.tasks yourself"
+
+[meaning.messages]
+steps = "decisions, things to try, results, problems, and one short line at each step"
+results = "only decisions, things to try, results, and problems that cost time or change the plan"
+
+[levels.close]
+plan = "approve"
+choices = "ask"
+merge = "ask"
+next = "ask"
+messages = "steps"
+
+[levels.balanced]
+plan = "questions"
+choices = "recommend"
+merge = "feature"
+next = "ask"
+messages = "steps"
+
+[levels.hands-off]
+plan = "decide"
+choices = "small"
+merge = "auto"
+next = "queue"
+messages = "results"
