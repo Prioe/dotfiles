@@ -473,6 +473,52 @@ class Finish(InRepo):
         (self.tree / "new").write_text("x")
         self.refuses("has changes")
 
+    def load_submodule(self):
+        """Adds a submodule to the feature, gets it in, and returns the loaded copy in the worktree."""
+        library = self.tmp / "library"
+        library.mkdir()
+        git(library, "init", "-q", "-b", "main")
+        git(library, "commit", "-q", "--allow-empty", "-m", "library")
+        git(self.tree, "submodule", "--quiet", "add", str(library), "dep")
+        git(self.tree, "commit", "-q", "-m", "use the library")
+        self.squash()
+        return self.tree / "dep"
+
+    def test_removes_a_worktree_with_a_loaded_submodule(self):
+        self.load_submodule()
+        self.finishes()
+
+    def test_refuses_changed_files_in_a_submodule(self):
+        (self.load_submodule() / "new").write_text("x")
+        self.refuses("has changes")
+
+    def test_refuses_commits_that_only_the_submodule_has(self):
+        dep = self.load_submodule()
+        git(dep, "switch", "-q", "-c", "fix")
+        git(dep, "commit", "-q", "--allow-empty", "-m", "never pushed")
+        git(dep, "switch", "-q", "main")
+        self.refuses("never pushed")
+
+    def test_refuses_a_stash_in_a_submodule(self):
+        dep = self.load_submodule()
+        (dep / "new").write_text("x")
+        git(dep, "stash", "push", "-q", "-u", "-m", "kept for later")
+        self.refuses("kept for later")
+
+    def test_work_saved_while_the_worker_stops_is_kept(self):
+        self.load_submodule()
+        hc = FakeHc(terminal(feature="wheel", role="worker", cwd=str(self.tree)))
+
+        def writes_on_exit(*args):
+            if args[0] == "kill":
+                (self.tree / "last words").write_text("x")
+            return hc(*args)
+
+        self.use(writes_on_exit)
+        with self.assertRaisesRegex(sup.SupError, "last words"):
+            self.finish()
+        self.assertTrue((self.tree / "last words").exists())
+
     def test_refuses_while_a_foreign_program_runs_there(self):
         self.squash()
         self.refuses("still running", terminal(address="t5", name="try", parent="t0", cwd=str(self.tree)))

@@ -531,6 +531,22 @@ def is_merged(project: Project, settings: dict, branch: str, head: str, base: st
     return merged.returncode == 0 and merged.stdout.strip() == git("rev-parse", f"{base}^{{tree}}", cwd=project.main)
 
 
+def loaded_submodules(path: Path) -> list[Path]:
+    found = git("submodule", "foreach", "--quiet", "--recursive", 'printf "%s\\n" "$PWD"', cwd=path)
+    return [Path(line) for line in found.splitlines()]
+
+
+def refuse_to_lose_work(path: Path, submodules: list[Path]) -> None:
+    changed = git("status", "--porcelain", "--ignore-submodules=none", cwd=path)
+    if changed:
+        raise SupError(f"worktree kept, {path} has changes:\n{changed}")
+    for sub in submodules:
+        only_here = git("log", "--oneline", "--branches", "HEAD", "--not", "--remotes", cwd=sub)
+        only_here += git("stash", "list", cwd=sub)
+        if only_here:
+            raise SupError(f"worktree kept, only the submodule {sub} has this, and it would be gone:\n{only_here}")
+
+
 def cmd_finish(project: Project, args: argparse.Namespace) -> None:
     settings = project.settings
     base = settings["project"]["base"]
@@ -542,9 +558,8 @@ def cmd_finish(project: Project, args: argparse.Namespace) -> None:
     if base.startswith("origin/"):
         git("fetch", "--quiet", "--prune", "origin", cwd=project.main)
     branch, head = git("branch", "--show-current", cwd=path), git("rev-parse", "HEAD", cwd=path)
-    dirty = git("status", "--porcelain", cwd=path)
-    if dirty:
-        raise SupError(f"nothing removed, {path} has changes:\n{dirty}")
+    submodules = loaded_submodules(path)
+    refuse_to_lose_work(path, submodules)
     if not is_merged(project, settings, branch, head, base):
         raise SupError(f"nothing removed, {branch} at {head[:9]} is not what was merged into {base}")
     mine = [t for t in project.terminals() if t["labels"].get("sup.feature") == args.feature]
@@ -564,7 +579,10 @@ def cmd_finish(project: Project, args: argparse.Namespace) -> None:
     for t in mine:
         hc("kill", t["address"])
         hc("rm", t["address"])
-    git("worktree", "remove", str(path), cwd=project.main)
+    # A program may have saved something while it ended, and --force would not ask.
+    refuse_to_lose_work(path, submodules)
+    # Git refuses to remove loaded submodules without --force, even clean ones.
+    git("worktree", "remove", *(["--force"] if submodules else []), str(path), cwd=project.main)
     git("branch", "-D", branch, cwd=project.main)
     log("info", "finished", project=project.name, feature=args.feature, head=head)
     print(f"removed the worktree, the branch {branch} (was {head[:9]}) and {len(mine)} terminals. The notes stay.")
