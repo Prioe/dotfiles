@@ -81,11 +81,18 @@ def load_settings(profile: dict, defaults: dict) -> dict:
         raise SupError("profile.toml: [paths] belongs in defaults.toml, the notes are found through it")
     base = {k: v for k, v in defaults.items() if k not in ("levels", "meaning")}
     settings = merge(merge(base, {"policy": levels[level]}), profile)
-    for key, value in settings["policy"].items():
+    for table, key, value in explained(settings):
         known = defaults["meaning"].get(key, {})
         if value not in known:
-            raise SupError(f"profile.toml: policy.{key} must be one of {', '.join(known) or 'nothing'}, not {value!r}")
+            raise SupError(f"profile.toml: {table}.{key} must be one of {', '.join(known) or 'nothing'}, not {value!r}")
     return settings
+
+
+def explained(settings: dict) -> list[tuple[str, str, str]]:
+    """The settings whose values have a meaning in defaults.toml."""
+    chosen = [("policy", key, value) for key, value in settings["policy"].items()]
+    chosen += [("shipping", key, settings["shipping"][key]) for key in ("route", "history")]
+    return [*chosen, ("project", "planning", settings["project"]["planning"])]
 
 
 def expand(path: str) -> Path:
@@ -101,13 +108,18 @@ def main_checkout(cwd: Path) -> Path:
     return Path(git("rev-parse", "--show-toplevel", cwd=cwd))
 
 
-def project_name(main: Path) -> str:
-    url = run("git", "config", "--get", "remote.origin.url", cwd=main).stdout.strip()
+def remote_parts(main: Path) -> list[str]:
+    """Host, owner and repository of origin; empty without a remote on another machine."""
+    url = run("git", "config", "--get", "remote.origin.url", cwd=main).stdout.strip().lower()
     match = re.fullmatch(r"(?:https?|ssh|git)://(?:[^/@]*@)?([^/:]+)(?::\d+)?/(.+?)(?:\.git)?/?", url) or re.fullmatch(
         r"(?:[^/@:]+@)?([^/:]+):(?!//)(.+?)(?:\.git)?/?", url
     )
-    parts = [match[1], *match[2].split("/")] if match else [main.name]
-    parts = [re.sub(r"[^a-z0-9._-]+", "-", p.lower()) for p in parts]
+    return [match[1], *match[2].split("/")] if match else []
+
+
+def project_name(main: Path) -> str:
+    parts = remote_parts(main) or [main.name.lower()]
+    parts = [re.sub(r"[^a-z0-9._-]+", "-", p) for p in parts]
     return "/".join(p for p in parts if p.strip("."))
 
 
@@ -204,13 +216,14 @@ def cmd_begin(project: Project, _args: argparse.Namespace) -> None:
     if project.link and not project.link.exists():
         print("The link in the checkout is missing: run `sup init`.")
     print(f"level: {settings['level']}")
-    for key, value in settings["policy"].items():
-        print(f"{key}: {value}: {project.defaults['meaning'][key][value]}")
+    for table, key, value in explained(settings):
+        print(f"{table}.{key} = {value}: {project.defaults['meaning'][key][value]}")
+    print(f"shipping.forge = {forge(project, settings)}\nshipping.notes = {settings['shipping']['notes'] or 'none'}")
     for table in ("project", "worker", "supervisor", "watch"):
-        print("\n".join(f"{table}.{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in settings[table].items()))
-    note = github_note(project)
-    if note:
-        print(note)
+        lines = {k: v for k, v in settings[table].items() if k != "planning"}
+        print("\n".join(f"{table}.{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in lines.items()))
+    if forge(project, settings) == "github" and settings["shipping"]["route"] == "request":
+        print(github_note(project))
     state = project.notes / "state.md"
     print(f"\n--- state.md\n{state.read_text() if state.exists() else 'none yet'}")
     since = state.stat().st_mtime if state.exists() else 0
@@ -231,6 +244,8 @@ def compose_task(project: Project, settings: dict, name: str, role: str, brief: 
         "notes": str(project.feature(name)),
         "lock": str(project.root / "heavy.lock"),
         "check": settings["project"]["check"] or "the project's checks",
+        "commits": settings["commits"][settings["shipping"]["history"]],
+        "compact_at": str(settings["worker"]["compact_at"]),
         "rules": f"\n## Rules of this project\n\n{extra}\n" if extra else "",
     }
     task = project.feature(name) / f"{role}-task.md"
@@ -442,17 +457,33 @@ def openspec_progress(cwd: Path, feature: str) -> str:
     return " ".join(f"{c['completedTasks']}/{c['totalTasks']}" for c in mine) or "archived or none"
 
 
-def pull_requests(project: Project) -> dict[str, dict]:
-    if not shutil.which("gh") or "github.com" not in run("git", "remote", "-v", cwd=project.main).stdout:
+def forge(project: Project, settings: dict) -> str:
+    host = (remote_parts(project.main) or [""])[0]
+    found = next((name for name in ("github", "gitlab") if name in host), "none")
+    return settings["shipping"]["forge"] or found
+
+
+def requests(project: Project, settings: dict) -> dict[str, dict]:
+    """The latest pull or merge request of each branch."""
+    if settings["shipping"]["route"] == "direct":
         return {}
-    fields = "number,state,headRefName,headRefOid"
-    proc = run("gh", "pr", "list", "--state", "all", "--limit", "60", "--json", fields, cwd=project.main)
-    listed = json.loads(proc.stdout) if proc.returncode == 0 else []
-    return {p["headRefName"]: p for p in reversed(listed)}
+    gh = ("gh", "pr", "list", "--state", "all", "--limit", "60", "--json", "number,state,headRefName,headRefOid")
+    glab = ("glab", "mr", "list", "--all", "--per-page", "60", "--output", "json")
+    commands = {"github": (gh, "number", "headRefName", "headRefOid"), "gitlab": (glab, "iid", "source_branch", "sha")}
+    command, number, branch, head = commands.get(forge(project, settings), ((), "", "", ""))
+    if not command or not shutil.which(command[0]):
+        return {}
+    proc = run(*command, cwd=project.main)
+    listed = json.loads(proc.stdout or "[]") if proc.returncode == 0 else []
+    return {
+        r[branch]: {"number": r[number], "state": r["state"].lower(), "head": r[head]}
+        for r in sorted(listed, key=lambda r: r[number])
+    }
 
 
 def cmd_status(project: Project, _args: argparse.Namespace) -> None:
-    settings, now, prs = project.settings, now_ms(), pull_requests(project)
+    settings, now = project.settings, now_ms()
+    opened = requests(project, settings)
     base = settings["project"]["base"]
     terminals = observe(project, settings, {}, now)
     for t in terminals:
@@ -472,32 +503,30 @@ def cmd_status(project: Project, _args: argparse.Namespace) -> None:
         parts = [f"{ahead} commits on {base}", f"{dirty} changed files"]
         if settings["project"]["planning"] == "openspec":
             parts.append(f"OpenSpec tasks {openspec_progress(path, tree.name)}")
-        if branch in prs:
-            parts.append(f"PR #{prs[branch]['number']} {prs[branch]['state'].lower()}")
+        if branch in opened:
+            parts.append(f"request {opened[branch]['number']} {opened[branch]['state']}")
         print(f"worktree {tree.name}: branch {branch}, {', '.join(parts)}")
     print(f"watcher: {'running' if watcher_pid(project) else 'NOT RUNNING'}")
 
 
-def github_note(project: Project) -> str | None:
-    if not shutil.which("gh") or "github.com" not in run("git", "remote", "-v", cwd=project.main).stdout:
-        return None
+def github_note(project: Project) -> str:
     viewed = run("gh", "repo", "view", "--json", "nameWithOwner,deleteBranchOnMerge", cwd=project.main)
     if viewed.returncode != 0:
         return f"GitHub: could not check the repository: {viewed.stderr.strip()}"
     repo = json.loads(viewed.stdout)
     if repo["deleteBranchOnMerge"]:
-        return None
+        return "GitHub deletes merged branches by itself."
     login = run("gh", "api", "user", "--jq", ".login").stdout.strip()
     own = login and repo["nameWithOwner"].lower().startswith(f"{login.lower()}/")
     ask = "The repository is the user's own: turn it on and say so" if own else "Not the user's own: ask first"
     return f"GitHub keeps merged branches. {ask}: gh repo edit {repo['nameWithOwner']} --delete-branch-on-merge"
 
 
-def is_merged(project: Project, branch: str, head: str, base: str) -> bool:
-    pr = pull_requests(project).get(branch)
-    if pr and pr["state"] == "MERGED" and pr["headRefOid"] == head:
+def is_merged(project: Project, settings: dict, branch: str, head: str, base: str) -> bool:
+    request = requests(project, settings).get(branch)
+    if request and request["state"] == "merged" and request["head"] == head:
         return True
-    # Squash merges leave no ancestor: then merging again must change nothing.
+    # Squashed and rebased work is no ancestor of the base: then merging it again must change nothing.
     merged = run("git", "merge-tree", "--write-tree", base, head, cwd=project.main)
     return merged.returncode == 0 and merged.stdout.strip() == git("rev-parse", f"{base}^{{tree}}", cwd=project.main)
 
@@ -516,7 +545,7 @@ def cmd_finish(project: Project, args: argparse.Namespace) -> None:
     dirty = git("status", "--porcelain", cwd=path)
     if dirty:
         raise SupError(f"nothing removed, {path} has changes:\n{dirty}")
-    if not is_merged(project, branch, head, base):
+    if not is_merged(project, settings, branch, head, base):
         raise SupError(f"nothing removed, {branch} at {head[:9]} is not what was merged into {base}")
     mine = [t for t in project.terminals() if t["labels"].get("sup.feature") == args.feature]
     ending = {t["address"] for t in mine}

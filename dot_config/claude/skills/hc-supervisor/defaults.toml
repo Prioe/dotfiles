@@ -30,11 +30,40 @@ base = "origin/main"
 check = ""
 try = ""
 tasks = ""
-planning = "plain" # plain | openspec
+planning = "plain"
 deploys_on_merge = false
 rules = []
 
-# The values a policy can have. The supervisor sees the text next to the chosen one.
+[shipping]
+# No default for route and history: every project says how its changes get in.
+route = ""
+history = ""
+# Empty means that the host of the remote decides. Needed for a GitLab under another name.
+forge = ""
+# Free text for what the two settings cannot say, such as a merge queue or a release branch. It wins over them.
+notes = ""
+
+# Told to every worker, depending on shipping.history.
+[commits]
+squash = "Your commits become one later, so commit as often as you like."
+rebase = "Your commits land on the base branch as they are, so follow the project's style. Add review fixes as extra commits, and fold them in when the supervisor asks for the last state."
+merge = "Your commits land on the base branch as they are, so follow the project's style. Add review fixes as extra commits, and fold them in when the supervisor asks for the last state."
+
+# The values that a setting can have. The supervisor sees the text next to the chosen one.
+[meaning.route]
+request = "push the branch, open a pull or merge request, and merge that"
+direct = "merge into the base branch in the main checkout, then push it if there is a remote; no request"
+handover = "stop when everything is ready; the user merges"
+
+[meaning.history]
+squash = "one commit per feature; a branch takes in the base branch by merging it"
+rebase = "the worker's commits in a straight line; a branch is rebased onto the base branch"
+merge = "the worker's commits plus a merge commit; a branch takes in the base branch by merging it"
+
+[meaning.planning]
+plain = "briefs and the notes folder"
+openspec = "OpenSpec changes; read openspec.md before you brief or ship"
+
 [meaning.plan]
 approve = "the user approves every plan before any code"
 questions = "only open product questions go to the user"

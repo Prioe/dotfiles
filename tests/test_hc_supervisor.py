@@ -105,10 +105,11 @@ class InRepo(unittest.TestCase):
             action(self.project(cwd), argparse.Namespace(**args))
         return out.getvalue()
 
-    def set_up_profile(self, extra=""):
+    def set_up_profile(self, extra="", route="request", history="squash"):
         self.command(sup.cmd_init, name=None)
+        shipping = f'[shipping]\nroute = "{route}"\nhistory = "{history}"\n'
         profile = self.project().notes / "profile.toml"
-        profile.write_text(f'level = "balanced"\n[project]\nbase = "main"\n{extra}')
+        profile.write_text(f'level = "balanced"\n{shipping}[project]\nbase = "main"\n{extra}')
 
     def use(self, hc):
         patch = mock.patch.object(sup, "hc", hc)
@@ -117,9 +118,13 @@ class InRepo(unittest.TestCase):
         return hc
 
 
+SHIPPING = {"shipping": {"route": "direct", "history": "squash"}}
+
+
 class Settings(unittest.TestCase):
     def test_profile_beats_level_beats_defaults(self):
-        got = sup.load_settings({"level": "close", "policy": {"merge": "auto"}, "worker": {"max": 1}}, DEFAULTS)
+        profile = {"level": "close", "policy": {"merge": "auto"}, "worker": {"max": 1}} | SHIPPING
+        got = sup.load_settings(profile, DEFAULTS)
         self.assertEqual(got["policy"]["plan"], "approve")
         self.assertEqual(got["policy"]["merge"], "auto")
         self.assertEqual(got["worker"]["max"], 1)
@@ -130,10 +135,21 @@ class Settings(unittest.TestCase):
         self.assertEqual(len({tuple(sorted(level)) for level in DEFAULTS["levels"].values()}), 1)
 
     def test_refuses_unknown_values_and_paths(self):
-        bad = [{"level": "wild"}, {"paths": {"notes": "/x"}}, {"policy": {"merge": "sometimes"}}]
-        for profile in [{}, *({"level": "close"} | b for b in bad)]:
-            with self.subTest(profile), self.assertRaises(sup.SupError):
-                sup.load_settings(profile, DEFAULTS)
+        good = {"level": "close"} | SHIPPING
+        sup.load_settings(good, DEFAULTS)
+        for reason, bad in {
+            "level": {"level": "wild"},
+            "paths": {"paths": {"notes": "/x"}},
+            "policy.merge": {"policy": {"merge": "sometimes"}},
+            "shipping.route": {"shipping": {"history": "squash"}},
+            "shipping.history": {"shipping": {"route": "direct"}},
+            "project.planning": {"project": {"planning": "guess"}},
+        }.items():
+            with self.subTest(reason), self.assertRaisesRegex(sup.SupError, reason):
+                sup.load_settings(good | bad, DEFAULTS)
+
+    def test_every_history_has_a_rule_for_commits(self):
+        self.assertEqual(set(DEFAULTS["commits"]), set(DEFAULTS["meaning"]["history"]))
 
 
 class Places(InRepo):
@@ -153,6 +169,19 @@ class Places(InRepo):
         for url in (str(self.tmp / "x.git"), f"file://{self.tmp}/x.git"):
             git(self.repo, "config", "remote.origin.url", url)
             self.assertEqual(self.project().name, "my-repo")
+
+    def test_forge_comes_from_the_host_unless_it_is_set(self):
+        settings = {"shipping": {"forge": ""}}
+        for url, expected in {
+            "https://me:token@github.com/o/r.git": "github",
+            "git@gitlab.example.org:group/sub/r.git": "gitlab",
+            "git@git.example.org:gitlab/r.git": "none",
+            str(self.tmp / "github.git"): "none",
+        }.items():
+            with self.subTest(url):
+                git(self.repo, "config", "remote.origin.url", url)
+                self.assertEqual(sup.forge(self.project(), settings), expected)
+        self.assertEqual(sup.forge(self.project(), {"shipping": {"forge": "gitlab"}}), "gitlab")
 
     def test_a_remote_cannot_leave_the_notes_root(self):
         git(self.repo, "config", "remote.origin.url", "git@host:../../etc")
@@ -243,7 +272,8 @@ class Workers(InRepo):
         task = (self.project().feature("wheel") / "worker-task.md").read_text()
         self.assertIn("Build it.", task)
         self.assertIn("Only your own roadmap row", task)
-        self.assertNotIn("reviewer", task)
+        self.assertIn(DEFAULTS["commits"]["squash"], task)
+        self.assertNotRegex(task, r"## Reviewing|\{\w+\}")
         call = hc.calls[0]
         self.assertEqual(call[call.index("--cwd") + 1], str(tree))
         self.assertNotIn("--no-notify", call)
@@ -359,6 +389,69 @@ class Finish(InRepo):
         self.assertEqual(git(self.repo, "branch", "--list", "wheel"), "")
         self.assertEqual([c[:2] for c in hc.calls], [("kill", "t1"), ("rm", "t1")])
 
+    def move_main(self):
+        (self.repo / "c").write_text("other work\n")
+        git(self.repo, "add", "c")
+        git(self.repo, "commit", "-q", "-m", "other")
+
+    def finishes(self):
+        self.use(FakeHc())
+        self.finish()
+        self.assertFalse(self.tree.exists())
+
+    def test_removes_rebased_work(self):
+        self.move_main()
+        git(self.tree, "rebase", "-q", "main")
+        git(self.repo, "merge", "-q", "--ff-only", "wheel")
+        self.finishes()
+
+    def test_removes_work_that_the_server_rebased(self):
+        self.move_main()
+        git(self.repo, "cherry-pick", "wheel")
+        self.finishes()
+
+    def test_removes_work_with_a_merge_commit(self):
+        self.move_main()
+        git(self.repo, "merge", "-q", "--no-ff", "--no-edit", "wheel")
+        self.finishes()
+
+    def believes(self, url, program, answer):
+        """Whether the server's word counts once main has changed the same lines, so that git cannot tell."""
+        git(self.repo, "config", "remote.origin.url", url)
+        self.squash()
+        (self.repo / "b").write_text("changed again\n")
+        git(self.repo, "commit", "-q", "-a", "-m", "later")
+        real, project = sup.run, self.project()
+
+        def run(*args, cwd=None):
+            if args[0] == program:
+                return subprocess.CompletedProcess(args, 0, json.dumps([answer]), "")
+            return real(*args, cwd=cwd)
+
+        with mock.patch.object(sup, "run", run), mock.patch.object(sup.shutil, "which", return_value="/bin/x"):
+            head = git(self.tree, "rev-parse", "HEAD")
+            return sup.is_merged(project, project.settings, "wheel", head, "main")
+
+    def on_github(self, head):
+        answer = {"number": 7, "state": "MERGED", "headRefName": "wheel", "headRefOid": head}
+        return self.believes("git@github.com:o/r.git", "gh", answer)
+
+    def on_gitlab(self, head):
+        answer = {"iid": 7, "state": "merged", "source_branch": "wheel", "sha": head}
+        return self.believes("git@gitlab.example.org:o/r.git", "glab", answer)
+
+    def test_github_says_merged(self):
+        self.assertTrue(self.on_github(git(self.tree, "rev-parse", "HEAD")))
+
+    def test_github_merged_another_commit(self):
+        self.assertFalse(self.on_github("0" * 40))
+
+    def test_gitlab_says_merged(self):
+        self.assertTrue(self.on_gitlab(git(self.tree, "rev-parse", "HEAD")))
+
+    def test_gitlab_merged_another_commit(self):
+        self.assertFalse(self.on_gitlab("0" * 40))
+
     def refuses(self, reason, *terminals):
         hc = self.use(FakeHc(*terminals))
         with self.assertRaisesRegex(sup.SupError, reason):
@@ -394,7 +487,7 @@ class Finish(InRepo):
 
 class Alarms(unittest.TestCase):
     def setUp(self):
-        self.settings = sup.load_settings({"level": "balanced"}, DEFAULTS)
+        self.settings = sup.load_settings({"level": "balanced"} | SHIPPING, DEFAULTS)
         self.seen = {}
 
     def alarms(self, *terminals, now=NOW):

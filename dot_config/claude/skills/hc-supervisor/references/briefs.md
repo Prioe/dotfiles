@@ -1,10 +1,7 @@
 # Briefs
 
-`sup start` adds the standard rules (`worker-rules.md`): where to work, the lock, reporting, what "done" means. Don't
-repeat them. A brief says only what is special about this task. Half a page is normal.
-
-Say what is wanted and why, not how to build it. Name what the worker cannot find out: decisions, traps, and what others
-are changing right now.
+`sup start` adds the standard rules (`worker-rules.md`), so don't repeat them. A brief says only what is special about
+this task: what is wanted and why, not how to build it. Half a page is normal.
 
 ## Worker: `features/<name>/brief.md`
 
@@ -15,7 +12,7 @@ are changing right now.
 
 ## Goal
 
-<Numbered, checkable results. Include the edge cases that matter: empty, slow, broken, very long, small screen.>
+<Numbered, checkable results, with the edge cases that matter.>
 
 ## Settled
 
@@ -27,7 +24,7 @@ are changing right now.
 
 ## Not part of it
 
-<What it must not change, and where that belongs instead. Files another worker is editing.>
+<What it must not change, and files that another worker is editing.>
 
 ## Before you build
 
@@ -38,24 +35,14 @@ are changing right now.
 <How the user will try it, and what cannot be tested here.>
 ```
 
-**With OpenSpec** (`project.planning = "openspec"`), the plan is an OpenSpec change with the feature's name. Add:
-
-> Use this project's OpenSpec skills to propose and apply the change `<name>`. Tick each task when it is done. Validate
-> with `--strict`. Don't archive it before I tell you. Review findings become tasks of the change.
-
-Then point to the change instead of copying from it. Jobs that change no behaviour (tooling, tests, documents) need no
-change. Two features must not change the same requirement at the same time.
-
 ## Design round
 
-For matters of taste, the first brief asks for two or three clearly different designs:
+For matters of taste, the first brief asks for two or three designs that differ in the idea, not in the colour. They are
+throwaway code on their own branch, switchable while running, next to today's version. Each comes with its price, and
+the worker recommends one.
 
-- They differ in the idea, not in the colour. Each has a sentence on its price.
-- Throwaway code on its own branch, no tests, no specs, all of them switchable while running.
-- Today's version is next to them. The worker recommends one.
-
-The user tries them and picks or mixes. Save their words in `feedback.md`. The real version starts on a new branch with
-a new brief that names the picked state by its commit. The design branch was never merged, so ask before you delete it.
+The user picks or mixes. The real version gets a new branch and a new brief, which names the picked state by its commit.
+The design branch was never merged, so ask before you delete it.
 
 ## Reviewer: `features/<name>/review-brief.md`
 
@@ -65,14 +52,11 @@ Start it with `sup start <name> --role reviewer`.
 # Review <name>
 
 Review `git diff <base>...<branch>` at commit <id>. If there is a `code-review` skill, use it at level <medium|high>,
-without posting anything and without fixing.
+without posting anything and without fixing. Requirements: <paths>.
 
-Requirements: <brief, OpenSpec change or specs>. Rules of the project: AGENTS.md.
+**Settled, not up for review:** <the user's decisions>
 
-**Settled, not up for review:** <the user's decisions, the look they approved>
-
-**Look hardest at:** <where a mistake would hurt: data loss, other users' data, what worked before, two devices at once,
-keyboard and touch, errors and slow answers. Name the places.>
+**Look hardest at:** <the places where a mistake would hurt most, and what worked before>
 
 **Leave alone:** <servers the user is using, with their ports>
 ```
