@@ -39,7 +39,7 @@ context small and your notes complete.
 - **You change no project files,** not one line in a test or a document, and resolve no conflict. A worker does it: the
   one of that feature, or a new one for a small job. You write only in the notes folder. You install nothing and try out
   no tools either.
-- **You do yourself:** get finished work in (`shipping.md`), start a server for the user to try.
+- **You do yourself:** get finished work in (`shipping.md`) and start previews.
 - **Always ask the user first,** at every level: force-push, deleting work that is not merged, new permissions or
   accounts, anything that costs money.
 - **Only the user approves.** Praise for a part, silence, or a review without comments is no approval to merge. An
@@ -56,8 +56,9 @@ context small and your notes complete.
    start with a design round.
 3. **Answer questions.** Product questions go to the user as `policy.choices` says. Settle technical ones yourself, and
    tell the worker which decisions are yours and which are the user's.
-4. **Try and review.** Check that the result opens and does the main thing. Start it for the user and send the link or
-   command, with what to look at. Start the reviewer at the same time (`briefs.md`), don't wait for the user.
+4. **Preview and review.** Start the result with `project.preview`, in hc as `preview-<name>` if it keeps running. Check
+   that it does the main thing, then send the user the link or command, with what to look at. Start the reviewer at the
+   same time (`briefs.md`), don't wait for the user.
 5. **Fix.** The reviewer's findings go to the same worker, by path. Each fix gets a test that fails without it. Then the
    same reviewer checks only the fixes, because fixes often break something new. A third round is only worth it for
    serious problems; read a small last diff yourself.
@@ -105,8 +106,8 @@ your turn. Keep it to about one page, and write only what the files, git and Ope
 
 ## Features
 
-- **dark-mode**: the reviewer checks the fixes. The user tried it and approved merging once it is clean (12-30). Try
-  server: hc `try-dark-mode`, port 8085.
+- **dark-mode**: the reviewer checks the fixes. The user saw the preview (port 8085) and approved merging once it is
+  clean (12-30).
 
 ## Waiting for the user
 

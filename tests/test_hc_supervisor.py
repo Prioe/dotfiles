@@ -144,6 +144,8 @@ class Settings(unittest.TestCase):
             "shipping.route": {"shipping": {"history": "squash"}},
             "shipping.history": {"shipping": {"route": "direct"}},
             "project.planning": {"project": {"planning": "guess"}},
+            "unknown setting project.chek": {"project": {"chek": "make test"}},
+            "unknown setting wacth.quiet_minutes": {"wacth": {"quiet_minutes": 5}},
         }.items():
             with self.subTest(reason), self.assertRaisesRegex(sup.SupError, reason):
                 sup.load_settings(good | bad, DEFAULTS)

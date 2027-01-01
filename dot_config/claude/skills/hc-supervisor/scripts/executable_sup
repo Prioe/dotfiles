@@ -79,8 +79,12 @@ def load_settings(profile: dict, defaults: dict) -> dict:
         raise SupError(f"profile.toml: level must be one of {', '.join(levels)}, not {level!r}")
     if "paths" in profile:
         raise SupError("profile.toml: [paths] belongs in defaults.toml, the notes are found through it")
-    base = {k: v for k, v in defaults.items() if k not in ("levels", "meaning")}
-    settings = merge(merge(base, {"policy": levels[level]}), profile)
+    base = {k: v for k, v in defaults.items() if k not in ("levels", "meaning")} | {"policy": levels[level]}
+    for table, values in profile.items():
+        keys = [f"{table}.{key}" for key in values if key not in base.get(table, {})] if table != "level" else []
+        if keys:
+            raise SupError(f"profile.toml: unknown setting {', '.join(keys)}. defaults.toml has them all")
+    settings = merge(base, profile)
     for table, key, value in explained(settings):
         known = defaults["meaning"].get(key, {})
         if value not in known:
@@ -296,8 +300,7 @@ def cmd_start(project: Project, args: argparse.Namespace) -> None:
     labels = {"project": project.name, "feature": args.feature, "role": args.role, "told": now_ms()}
     labels["reports"] = project.feature(name) / "reports.md"
     flags = [part for k, v in labels.items() for part in ("--label", f"sup.{k}={v}")]
-    # hc's own PATH lacks what the caller's shell adds, such as mise's tools.
-    command = ["env", f"PATH={os.environ['PATH']}", *settings["worker"]["command"], prompt]
+    command = [*settings["worker"]["command"], prompt]
     started = hc_json("run", "--bg", "--name", name, "--cwd", str(cwd), *flags, "--", *command)
     log("info", "started", project=project.name, name=name, terminal=started["address"])
     print(f"started {name} ({started['address']}) in {cwd}")

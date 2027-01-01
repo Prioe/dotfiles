@@ -19,6 +19,8 @@ compact_command = "/compact"
 
 [supervisor]
 handover_at = 60
+# Free text about the project that workers don't need.
+notes = ""
 
 [watch]
 every_seconds = 60
@@ -28,7 +30,8 @@ stalled_minutes = 30
 [project]
 base = "origin/main"
 check = ""
-try = ""
+# Runs one worktree with its own data, so that the user can look at a change before it ships.
+preview = ""
 tasks = ""
 planning = "plain"
 deploys_on_merge = false
@@ -58,7 +61,7 @@ handover = "stop when everything is ready; the user merges"
 [meaning.history]
 squash = "one commit per feature; a branch takes in the base branch by merging it"
 rebase = "the worker's commits in a straight line; a branch is rebased onto the base branch"
-merge = "the worker's commits plus a merge commit; a branch takes in the base branch by merging it"
+merge = "the worker's commits plus a merge commit; a branch is rebased before its first push and takes in the base branch by merging it after that"
 
 [meaning.planning]
 plain = "briefs and the notes folder"

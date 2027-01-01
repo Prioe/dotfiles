@@ -33,7 +33,7 @@ watch that too.
 
 ## 3. Clean up
 
-1. Stop the servers you started for this feature, with `hc kill` and `hc rm`.
+1. Stop the preview and anything else you started for this feature, with `hc kill` and `hc rm`.
 2. `sup finish <name>` from the main checkout. If it refuses, read why. Never remove by hand what it refused.
 3. Update the main checkout with `git pull --ff-only`, unless the user has changes there.
 4. Tell the workers whose features build on this one.

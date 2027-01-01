@@ -7,13 +7,14 @@ The result is `profile.toml` in the notes folder. Ask as little as possible: fin
 Read only. Find:
 
 - **Check command:** named in `AGENTS.md`, `CLAUDE.md` or the README, else in the task runner or CI.
-- **How the user can try a change:** a command that runs one worktree with its own data.
+- **Preview:** a command that runs one worktree with its own data, so that the user can look at a change.
 - **How changes get in today:** request numbers and merge commits in the history of the base branch, merge methods the
   server allows, contribution rules, CI, and whether a merge deploys something.
 - **Task list:** roadmap file, issues, or none. Without one, `Next` in `state.md` is the list.
 - **OpenSpec:** `openspec/config.yaml` exists.
 - **Rules for parallel work:** files that every feature edits, things agents must not touch.
-- **Earlier notes** of a supervisor or manager, also in Claude's memory of this project. Take over what still holds.
+- **Earlier notes** of a supervisor or manager, also in Claude's memory of this project. They may be out of date: check
+  each one before you take it over.
 
 ## 2. Ask for the level
 
@@ -30,8 +31,10 @@ At every level, a fresh agent reviews the code, and permission prompts still com
 One short list in plain words. Say which values you found and which you suggest. The user says ok or changes lines.
 
 - **Route and history** have no default. Suggest what the project already does. Very small projects often want `direct`.
-- **No check command, or no way to try a change?** Say so, because the work gets worse without them.
+- **No check command or no preview?** Say so, because the work gets worse without them.
 - **OpenSpec:** on if the project has it. Else suggest it only for software that many features will shape over time.
+- **Rules** go to every worker and reviewer, so keep them few and leave out what `AGENTS.md` already says. What only you
+  need goes into `supervisor.notes`.
 
 ## 4. Save and check
 
@@ -44,9 +47,9 @@ One short list in plain words. Say which values you found and which you suggest.
    [project]
    base = "origin/main" # without a remote: "main"
    check = "make check"
-   try = "PORT=<port> make run, then open http://127.0.0.1:<port>"
+   preview = "PORT=<port> make run, then open http://127.0.0.1:<port>"
    tasks = "docs/roadmap.md"
-   rules = ["In docs/roadmap.md change only your own row"] # for every worker and reviewer
+   rules = ["In docs/roadmap.md change only your own row"]
 
    [shipping]
    route = "request"
