@@ -245,6 +245,8 @@ def compose_task(project: Project, settings: dict, name: str, role: str, brief: 
     extra = "\n".join(f"- {r}" for r in settings["project"]["rules"])
     values = {
         "sup": str(Path(__file__).resolve()),
+        # hc allows 32 characters, and the rules append "-check".
+        "name": name[:26],
         "notes": str(project.feature(name)),
         "lock": str(project.root / "heavy.lock"),
         "check": settings["project"]["check"] or "the project's checks",

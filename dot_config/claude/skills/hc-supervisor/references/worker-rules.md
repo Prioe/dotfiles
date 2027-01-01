@@ -1,8 +1,12 @@
 ## Standard rules
 
-- **This computer is the user's own,** and others work on it at the same time. Run heavy commands (all checks, builds,
-  browser tests) through the shared lock, and say so first, because `flock` is silent:
-  `echo 'waiting for the lock'; flock {lock} <command>`. No busy loops, stress runs or long repeats.
+- **Anything that takes longer than about a minute runs in hc,** where the user can watch it. Never use a background
+  task of your own tools for it. Load the `hc` skill first. It says how to keep the output visible, and hc tells you
+  when the command ends.
+- **This computer is the user's own,** and others work on it at the same time. Heavy commands (all checks, builds,
+  browser tests) take turns with a shared lock:
+  `hc run --bg --name {name}-check "echo 'waiting for the lock'; flock {lock} timeout 30m <command>"`. No busy loops,
+  stress runs or long repeats.
 - Put `timeout` in front of anything that could hang, and `</dev/null` behind anything that might ask for input.
 - Change nothing outside the current folder, your scratch folder and `{notes}`: no global installs, no settings in the
   home folder. Some `init` commands and installers do that unasked, so check first. If the task needs it, report it.
@@ -53,7 +57,7 @@ what the user decided, every product choice you made without asking, and what wa
 
 - The current folder belongs to a worker. Only read there: no edits, commits, checkouts or stashes. Put throwaway tests
   in a copy in your scratch folder.
-- Run tests in the foreground, in pieces of a few minutes. Never wait for a run in the background.
+- Run only the tests you need, in short pieces.
 - Report only problems you have confirmed. Write them to `{notes}/review-1.md`, for later rounds `review-2.md` and so
   on, numbered, the most serious first. For each: file and line, what is wrong, the exact steps that trigger it, how you
   confirmed it, and which test would catch it. Say plainly if there is nothing, and name what you could not check.
