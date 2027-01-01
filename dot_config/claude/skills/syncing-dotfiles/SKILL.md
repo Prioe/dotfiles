@@ -56,6 +56,8 @@ Do not commit or push unless the user asked. Mention local commits that are not 
 - **Edited outside chezmoi:** the live file differs from what chezmoi last wrote, and the report shows the diff. If the
   live change should stay, port it into the repo (for templates, into the template) and sync again. Otherwise rerun with
   `--overwrite-drift`; the old file is copied to `~/.local/state/dotfiles/sync-backups/<run>/` first.
+- **Edited while the sync ran:** a file changed between the plan and the apply, so apply stopped partway. Run the same
+  command again; the new report names the file.
 - **Scripts that need sudo:** they are never run from here. Give the user the printed `chezmoi apply ...` command to run
   with `! ` in the prompt.
 - **Config template changed:** `.chezmoi.toml.tmpl` prompts only in a terminal. Without one it writes default values
