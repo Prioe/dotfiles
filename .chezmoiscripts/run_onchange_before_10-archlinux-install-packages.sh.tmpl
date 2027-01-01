@@ -17,7 +17,7 @@ set -euo pipefail
 {{- end }}
 
 info "Installing packages using paru"
-paru -S --needed ${CI:+--noconfirm} {{ quoteList $packages | join " " }}
+paru -S --needed ${CI:+--noconfirm} {{ shellQuoteList $packages | join " " }}
 
 {{ end -}}
 

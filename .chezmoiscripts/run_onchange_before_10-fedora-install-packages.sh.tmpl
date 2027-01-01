@@ -19,7 +19,7 @@ sudo dnf config-manager addrepo --from-repofile={{ . }} --overwrite
 {{ if eq .chezmoi.osRelease.id "fedora" -}}
 
 info "Installing packages using dnf"
-sudo dnf install ${CI:+--assumeyes} {{ quoteList $packages | join " " }}
+sudo dnf install ${CI:+--assumeyes} {{ shellQuoteList $packages | join " " }}
 
 {{- end -}}
 {{- end -}}
