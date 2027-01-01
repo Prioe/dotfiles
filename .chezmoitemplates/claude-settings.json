@@ -19,6 +19,7 @@
       "Bash(git push -f:*)",
       "Bash(git reset --hard:*)",
       "Bash(op:*)",
+      "Bash(pkexec:*)",
       "Read(**/*.pem)",
       "Read(**/*.key)",
       "Read(.env*)",
